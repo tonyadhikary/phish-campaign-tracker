@@ -1,0 +1,81 @@
+"""Outbound requests with size limits and polite retries."""
+
+import time
+import zlib
+from collections.abc import Callable
+
+import httpx
+
+MAX_BODY = 5_000_000
+ATTEMPTS = 5
+MAX_WAIT = 60
+RETRY_STATUSES = {408, 425, 429, 500, 502, 503, 504}
+
+
+class FetchFailed(Exception):
+    """The request did not succeed. Nothing should be skipped because of it."""
+
+
+class _Retry(Exception):
+    def __init__(self, message: str, wait: float | None = None):
+        super().__init__(message)
+        self.wait = wait
+
+
+def _retry_after(response: httpx.Response) -> float | None:
+    value = response.headers.get("Retry-After", "")
+    return min(int(value), MAX_WAIT) if value.isdigit() else None
+
+
+def _read_limited(response: httpx.Response) -> bytes:
+    # Unpacked in bounded steps, so a tiny file cannot expand to fill the memory.
+    zipped = response.headers.get("Content-Encoding", "").lower() == "gzip"
+    unpacker = zlib.decompressobj(wbits=31) if zipped else None
+    body = bytearray()
+    for chunk in response.iter_raw():
+        body += unpacker.decompress(chunk, MAX_BODY + 1 - len(body)) if unpacker else chunk
+        if len(body) > MAX_BODY:
+            raise FetchFailed(f"{response.url}: response is too large")
+    if unpacker and not unpacker.eof:
+        raise _Retry("response was cut short")
+    return bytes(body)
+
+
+class Fetcher:
+    def __init__(
+        self,
+        proxy_url: str | None,
+        transport: httpx.BaseTransport | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ):
+        self._sleep = sleep
+        self._client = httpx.Client(
+            proxy=proxy_url,
+            transport=transport,
+            timeout=20,
+            follow_redirects=False,
+            trust_env=False,
+            headers={
+                "User-Agent": "phish-campaign-tracker (student project)",
+                "Accept-Encoding": "gzip",
+            },
+        )
+
+    def get(self, url: str) -> bytes:
+        for attempt in range(ATTEMPTS):
+            try:
+                return self._get_once(url)
+            except (_Retry, httpx.TransportError, zlib.error) as error:
+                if attempt == ATTEMPTS - 1:
+                    raise FetchFailed(f"{url}: {error}") from error
+                wait = error.wait if isinstance(error, _Retry) else None
+                self._sleep(2**attempt if wait is None else wait)
+        raise AssertionError("unreachable")
+
+    def _get_once(self, url: str) -> bytes:
+        with self._client.stream("GET", url) as response:
+            if response.status_code in RETRY_STATUSES:
+                raise _Retry(f"status {response.status_code}", _retry_after(response))
+            if response.status_code != 200:
+                raise FetchFailed(f"{url}: status {response.status_code}")
+            return _read_limited(response)
