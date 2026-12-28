@@ -1,0 +1,28 @@
+# Brands to protect. "official" domains and their subdomains are never flagged.
+# "generic" aliases are ordinary words, so they need a second signal.
+# Checked against each organisation's own site on 2026-12-28.
+- name: SBI
+  aliases: [sbi, onlinesbi, yonosbi]
+  official: [sbi.co.in, onlinesbi.sbi, sbi.bank.in, sbicard.com]
+- name: HDFC Bank
+  aliases: [hdfc, hdfcbank]
+  official: [hdfcbank.com, hdfc.bank.in]
+- name: ICICI Bank
+  aliases: [icici, icicibank]
+  official: [icicibank.com, icici.bank.in]
+- name: Paytm
+  aliases: [paytm]
+  official: [paytm.com, paytmbank.com]
+- name: PhonePe
+  aliases: [phonepe]
+  official: [phonepe.com]
+- name: IRCTC
+  aliases: [irctc]
+  official: [irctc.co.in, irctc.com]
+- name: India Post
+  aliases: [indiapost]
+  official: [indiapost.gov.in]
+- name: Income Tax Department
+  aliases: [incometax, efiling]
+  generic: [incometax, efiling]
+  official: [incometax.gov.in]

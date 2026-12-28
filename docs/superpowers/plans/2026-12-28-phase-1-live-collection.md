@@ -63,17 +63,27 @@
 ```python
 def test_loads_eight_brands():
     assert {b.name for b in load_brands(BRANDS)} == {
-        "SBI", "HDFC Bank", "ICICI Bank", "Paytm", "PhonePe",
-        "IRCTC", "India Post", "Income Tax Department"}
+        "SBI",
+        "HDFC Bank",
+        "ICICI Bank",
+        "Paytm",
+        "PhonePe",
+        "IRCTC",
+        "India Post",
+        "Income Tax Department",
+    }
+
 
 def test_thresholds():
     s = load_scoring(SCORING)
     assert (s.investigate_at, s.alert_at) == (40, 70)
 
+
 def test_settings_defaults():
     s = settings_from_env({"DATABASE_URL": "postgresql://x"})
     assert s.log_families == ("Sycamore", "Gouda")
     assert (s.db_warn_bytes, s.db_pause_bytes) == (400_000_000, 500_000_000)
+
 
 def test_missing_database_url_is_named():
     with pytest.raises(ValueError, match="DATABASE_URL"):
@@ -119,23 +129,40 @@ def test_cleans_wildcard_and_www():
     assert parse_name("*.Paytm-KYC.top").full == "paytm-kyc.top"
     assert parse_name("www.paytm-kyc.top").full == "paytm-kyc.top"
 
+
 def test_splits_indian_suffix():
     d = parse_name("login.sbi-kyc.co.in")
     assert (d.registered, d.suffix, d.subdomain) == ("sbi-kyc.co.in", "co.in", "login")
     assert d.words == ("login", "sbi", "kyc")
     assert d.registered_words == ("sbi", "kyc")
 
+
 def test_shared_host_keeps_customer_name():
     assert parse_name("paytm-login.vercel.app").registered == "paytm-login.vercel.app"
+
 
 def test_decodes_international_name():
     raw = "p\u0430ytm.com".encode("idna").decode()
     assert parse_name(raw).unicode == "p\u0430ytm.com"
 
-@pytest.mark.parametrize("raw", ["", "localhost", "a\x00b.com", "<script>.com",
-    "a..com", "x" * 64 + ".com", "a." * 130 + "com", "192.168.1.1", "xn--\u00ff.com"])
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "",
+        "localhost",
+        "a\x00b.com",
+        "<script>.com",
+        "a..com",
+        "x" * 64 + ".com",
+        "a." * 130 + "com",
+        "192.168.1.1",
+        "xn--\u00ff.com",
+    ],
+)
 def test_rejects_junk(raw):
     assert parse_name(raw) is None
+
 
 def test_defang():
     assert defang("a.paytm.top") == "hxxps://a[.]paytm[.]top"
@@ -164,39 +191,58 @@ Rules, in order:
 - [ ] **Step 1:** Write the failing tests:
 
 ```python
-@pytest.mark.parametrize("raw, value, brand", [
-    ("paytm-kyc-update.top", 85, "Paytm"),
-    ("sbi-kyc-verify.com", 70, "SBI"),
-    ("paytrn-login.com", 70, "Paytm"),
-    ("hdfcbnak.com", 50, "HDFC Bank"),
-    ("irctcbooking.com", 35, "IRCTC"),
-    ("sbi.login.example.com", 75, "SBI"),
-    ("incometax-refund.xyz", 80, "Income Tax Department"),
-])
+@pytest.mark.parametrize(
+    "raw, value, brand",
+    [
+        ("paytm-kyc-update.top", 85, "Paytm"),
+        ("sbi-kyc-verify.com", 70, "SBI"),
+        ("paytrn-login.com", 70, "Paytm"),
+        ("hdfcbnak.com", 50, "HDFC Bank"),
+        ("irctcbooking.com", 35, "IRCTC"),
+        ("sbi.login.example.com", 75, "SBI"),
+        ("incometax-refund.xyz", 80, "Income Tax Department"),
+    ],
+)
 def test_suspicious(raw, value, brand):
     s = scorer.score(parse_name(raw))
     assert (s.value, s.brand) == (value, brand)
     assert s.reasons
 
-@pytest.mark.parametrize("raw", [
-    "retail.onlinesbi.sbi", "hdfcbank.com", "netbanking.hdfcbank.com",
-    "eportal.incometax.gov.in", "sbi.com", "payam.com", "incometaxadvisers.in",
-    "secure-login-portal.com", "mail.example.com", "x.cluster-local.microsoft-falcon.net",
-    "apply.florencecrittenton.org"])
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "retail.onlinesbi.sbi",
+        "hdfcbank.com",
+        "netbanking.hdfcbank.com",
+        "eportal.incometax.gov.in",
+        "sbi.com",
+        "payam.com",
+        "incometaxadvisers.in",
+        "secure-login-portal.com",
+        "mail.example.com",
+        "x.cluster-local.microsoft-falcon.net",
+        "apply.florencecrittenton.org",
+    ],
+)
 def test_not_flagged(raw):
     assert scorer.score(parse_name(raw)).value == 0
+
 
 def test_international_lookalike():
     raw = "p\u0430ytm.com".encode("idna").decode()
     assert scorer.score(parse_name(raw)).value == 60
 
+
 def test_fake_official_suffix_is_flagged():
     assert scorer.score(parse_name("hdfcbank.com.verify-kyc.top")).value >= 70
+
 
 def test_speed():
     names = [parse_name(f"host{i}.example{i}.com") for i in range(20_000)]
     start = time.perf_counter()
-    for n in names: scorer.score(n)
+    for n in names:
+        scorer.score(n)
     assert time.perf_counter() - start < 5
 ```
 
@@ -218,17 +264,24 @@ def test_speed():
 ```python
 def test_selects_current_shards():
     names = {s.name for s in select_shards(LIST, ("Sycamore", "Gouda"), utc(2026, 12, 28))}
-    assert names == {"Let's Encrypt Sycamore2027h1", "IPng Networks Gouda2026h2",
-                     "IPng Networks Gouda2027h1"}
+    assert names == {
+        "Let's Encrypt Sycamore2027h1",
+        "IPng Networks Gouda2026h2",
+        "IPng Networks Gouda2027h1",
+    }
 
-def test_ignores_non_https_shard(): ...   # base URL changed to http:// -> not selected
+
+def test_ignores_non_https_shard(): ...  # base URL changed to http:// -> not selected
+
 
 def test_tile_path():
     s = Shard("x", "Gouda", "https://gouda2027h1.mon.ct.ipng.ch/")
     assert names_tile_url(s, 1234067) == s.base_url + "tile/names/x001/x234/067"
 
+
 def test_checkpoint():
     assert parse_checkpoint(b"origin\n2081077301\nhash\n\n- sig\n") == 2081077301
+
 
 def test_parses_real_tile():
     entries = parse_names_tile(FIXTURE, 10)
@@ -236,9 +289,11 @@ def test_parses_real_tile():
     assert entries[0].index == 2560
     assert entries[0].logged_at.tzinfo is not None
 
+
 @pytest.mark.parametrize("body", [b"not json\n" * 256, FIXTURE[:500], b""])
 def test_corrupt_tile(body):
-    with pytest.raises(CorruptTile): parse_names_tile(body, 0)
+    with pytest.raises(CorruptTile):
+        parse_names_tile(body, 0)
 ```
 
 For `Fetcher`, using `httpx.MockTransport` and a recorded `sleep`:

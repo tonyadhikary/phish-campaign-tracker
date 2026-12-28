@@ -1,0 +1,8 @@
+httpx
+rapidfuzz
+tldextract
+psycopg[binary]
+pyyaml
+fastapi
+uvicorn
+jinja2

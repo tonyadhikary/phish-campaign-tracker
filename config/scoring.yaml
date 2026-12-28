@@ -1,0 +1,26 @@
+investigate_at: 40
+alert_at: 70
+
+weights:
+  brand_word: 45
+  brand_inside_word: 35
+  lookalike: 50
+  international_lookalike: 60
+  one_phishing_word: 20
+  many_phishing_words: 25
+  risky_suffix: 15
+  brand_in_subdomain: 10
+
+phishing_words: [
+  login, signin, verify, verification, kyc, update, secure, security, account,
+  netbanking, banking, reward, rewards, refund, offer, offers, cashback, support,
+  helpdesk, customercare, blocked, suspend, pan, aadhaar, otp, wallet, claim,
+  delivery, parcel, tracking, booking, ticket, payment, pay,
+]
+
+risky_suffixes: [
+  top, xyz, shop, online, site, icu, club, live, vip, buzz, cfd, sbs, click,
+]
+
+# Only the government, banks or the brand itself can register under these.
+safe_suffixes: [gov.in, nic.in, bank.in, sbi]
