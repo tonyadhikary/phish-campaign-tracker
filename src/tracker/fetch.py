@@ -1,5 +1,6 @@
 """Outbound requests with size limits and polite retries."""
 
+import threading
 import time
 import zlib
 from collections.abc import Callable
@@ -14,6 +15,10 @@ RETRY_STATUSES = {408, 425, 429, 500, 502, 503, 504}
 
 class FetchFailed(Exception):
     """The request did not succeed. Nothing should be skipped because of it."""
+
+
+class BadBody(FetchFailed):
+    """The server answered, but the content itself is unusable."""
 
 
 class _Retry(Exception):
@@ -35,9 +40,9 @@ def _read_limited(response: httpx.Response) -> bytes:
     for chunk in response.iter_raw():
         body += unpacker.decompress(chunk, MAX_BODY + 1 - len(body)) if unpacker else chunk
         if len(body) > MAX_BODY:
-            raise FetchFailed(f"{response.url}: response is too large")
+            raise BadBody(f"{response.url}: response is too large")
     if unpacker and not unpacker.eof:
-        raise _Retry("response was cut short")
+        raise zlib.error("response was cut short")
     return bytes(body)
 
 
@@ -47,12 +52,14 @@ class Fetcher:
         proxy_url: str | None,
         transport: httpx.BaseTransport | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        stop: threading.Event | None = None,
     ):
         self._sleep = sleep
+        self._stop = stop or threading.Event()
         self._client = httpx.Client(
             proxy=proxy_url,
             transport=transport,
-            timeout=20,
+            timeout=10,
             limits=httpx.Limits(keepalive_expiry=60),
             follow_redirects=False,
             trust_env=False,
@@ -67,8 +74,9 @@ class Fetcher:
             try:
                 return self._get_once(url)
             except (_Retry, httpx.TransportError, zlib.error) as error:
-                if attempt == ATTEMPTS - 1:
-                    raise FetchFailed(f"{url}: {error}") from error
+                if attempt == ATTEMPTS - 1 or self._stop.is_set():
+                    kind = BadBody if isinstance(error, zlib.error) else FetchFailed
+                    raise kind(f"{url}: {error}") from error
                 wait = error.wait if isinstance(error, _Retry) else None
                 self._sleep(2**attempt if wait is None else wait)
         raise AssertionError("unreachable")

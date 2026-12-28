@@ -23,7 +23,9 @@ function New-Password {
 
 function Invoke-Setup {
     if (Test-Path .env) { Write-Host '.env already exists, so nothing was changed.'; return }
-    if (docker volume ls -q --filter name=^phish-tracker_data$) {
+    $saved = docker volume ls -q --filter name=^phish-tracker_data$
+    Assert-Success 'Checking for saved data (is Docker Desktop running?)'
+    if ($saved) {
         Write-Host 'Saved data exists but .env is missing. Restore .env, because new passwords would not open the old database.'
         exit 1
     }

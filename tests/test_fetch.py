@@ -1,9 +1,10 @@
 import gzip
+import threading
 
 import httpx
 import pytest
 
-from tracker.fetch import Fetcher, FetchFailed
+from tracker.fetch import BadBody, Fetcher, FetchFailed
 
 URL = "https://log.example/checkpoint"
 
@@ -62,7 +63,7 @@ def test_backoff_then_fails(reply):
 def test_rejects_oversized_body():
     bomb = gzip.compress(b"\0" * 50_000_000)
     server = Server(body(bomb, headers={"Content-Encoding": "gzip"}))
-    with pytest.raises(FetchFailed, match="too large"):
+    with pytest.raises(BadBody, match="too large"):
         server.fetcher().get(URL)
     assert server.calls == 1
 
@@ -91,3 +92,20 @@ def test_cut_short_download_is_retried():
     headers = {"Content-Encoding": "gzip"}
     server = Server(body(zipped[:-9], headers=headers), body(zipped, headers=headers))
     assert server.fetcher().get(URL) == b"names" * 100
+
+
+def test_unreadable_body_is_reported_as_bad_content():
+    server = type("S", (Server,), {"__call__": lambda self, r: self.reply()})()
+    server.reply = lambda: body(b"not gzip", headers={"Content-Encoding": "gzip"})
+    with pytest.raises(BadBody):
+        server.fetcher().get(URL)
+
+
+def test_stopping_ends_retries():
+    server = Server(httpx.Response(503))
+    stop = threading.Event()
+    stop.set()
+    fetcher = Fetcher(None, httpx.MockTransport(server), server.sleeps.append, stop)
+    with pytest.raises(FetchFailed):
+        fetcher.get(URL)
+    assert server.calls == 1

@@ -85,5 +85,6 @@ jobs:
           exit-code: "1"
       - run: docker compose up -d --wait
       - run: sh tests/safety/check_isolation.sh
+      - run: sh tests/safety/check_proxy_names.sh
       - if: always()
         run: docker compose logs --tail 50

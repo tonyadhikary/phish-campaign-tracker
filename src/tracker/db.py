@@ -149,6 +149,7 @@ class Store:
                 next_index = greatest(p.next_index, excluded.next_index),
                 tree_size = greatest(p.tree_size, excluded.tree_size),
                 last_entry_at = greatest(p.last_entry_at, excluded.last_entry_at),
+                closed = false,
                 updated_at = now()
             """,
             (shard.name, shard.family, next_index, tree_size, last_entry_at),
@@ -165,6 +166,30 @@ class Store:
                 (next_index, reason, shard.name),
             )
             self._advance(shard, next_index, tree_size, None)
+
+    def open_logs(self) -> dict[str, str]:
+        """Logs being read, as name -> family."""
+        rows = self._all("SELECT log_name, family FROM positions WHERE NOT closed")
+        return {r["log_name"]: r["family"] for r in rows}
+
+    def close_log(self, log_name: str) -> None:
+        """Stop following a log, and record anything in it that was not read."""
+        with self._lock, self._conn.transaction():
+            self._conn.execute(
+                """
+                INSERT INTO gaps (log_name, from_index, to_index, reason)
+                SELECT log_name, next_index, tree_size, 'log_closed' FROM positions
+                WHERE log_name = %s AND NOT closed AND next_index < tree_size
+                """,
+                (log_name,),
+            )
+            self._conn.execute(
+                """
+                UPDATE positions SET closed = true, next_index = greatest(next_index, tree_size)
+                WHERE log_name = %s
+                """,
+                (log_name,),
+            )
 
     def set_state(self, state: str, message: str = "") -> None:
         with self._lock:
@@ -206,7 +231,7 @@ class Store:
     def health_rows(self) -> dict:
         return {
             "state": self._one("SELECT state, message, updated_at FROM collector_state"),
-            "positions": self._all("SELECT * FROM positions ORDER BY log_name"),
+            "positions": self._all("SELECT * FROM positions WHERE NOT closed ORDER BY log_name"),
             "gaps": self._all("SELECT * FROM gaps ORDER BY id DESC LIMIT 10"),
             "counts": self._all(
                 """

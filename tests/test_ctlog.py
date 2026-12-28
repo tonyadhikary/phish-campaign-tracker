@@ -29,6 +29,26 @@ def test_selects_current_shards():
     }
 
 
+def test_expired_log_is_kept_until_drained():
+    name = "IPng Networks Gouda2026h2"
+
+    def selected(now, known=frozenset()):
+        return name in {s.name for s in select_shards(LOG_LIST, FAMILIES, now, known)}
+
+    assert not selected(datetime(2027, 1, 2, tzinfo=UTC))
+    assert selected(datetime(2027, 1, 2, tzinfo=UTC), {name})
+    assert not selected(datetime(2027, 1, 9, tzinfo=UTC), {name})
+
+
+def test_known_log_is_kept_when_it_becomes_read_only():
+    changed = copy.deepcopy(LOG_LIST)
+    for operator in changed["operators"]:
+        for log in operator["tiled_logs"]:
+            log["state"] = {"readonly": {}}
+    known = {"IPng Networks Gouda2027h1"}
+    assert {s.name for s in select_shards(changed, FAMILIES, NOW, known)} == known
+
+
 def test_selects_only_requested_family():
     assert {s.family for s in select_shards(LOG_LIST, ("Gouda",), NOW)} == {"Gouda"}
 
@@ -73,7 +93,15 @@ def test_parses_real_tile():
 
 
 @pytest.mark.parametrize(
-    "body", [b"not json\n" * 256, TILE_BODY[:500], b"", b"[]\n" * 256, b"\xff\n" * 256]
+    "body",
+    [
+        b"not json\n" * 256,
+        TILE_BODY[:500],
+        b"",
+        b"[]\n" * 256,
+        b"\xff\n" * 256,
+        (b"[" * 100_000 + b"\n") * 256,
+    ],
 )
 def test_corrupt_tile(body):
     with pytest.raises(CorruptTile):

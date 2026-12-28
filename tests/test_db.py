@@ -53,6 +53,23 @@ def test_skip_records_gap(store, admin):
     ]
 
 
+def test_closing_a_log_records_what_was_not_read(store, admin):
+    save(store, next_index=256)  # the log holds 1024 entries
+    store.close_log(SHARD.name)
+    store.close_log(SHARD.name)
+    assert admin.execute("SELECT from_index, to_index, reason FROM gaps").fetchall() == [
+        (256, 1024, "log_closed")
+    ]
+    assert store.open_logs() == {}
+    assert store.health_rows()["positions"] == []
+
+
+def test_closing_a_finished_log_leaves_no_gap(store, admin):
+    save(store, next_index=1024)
+    store.close_log(SHARD.name)
+    assert admin.execute("SELECT count(*) FROM gaps").fetchone() == (0,)
+
+
 def test_second_collector_is_refused(store):
     other = Store(COLLECTOR_URL)
     assert store.claim_collector() is True

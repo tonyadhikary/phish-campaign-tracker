@@ -1,5 +1,7 @@
+import copy
 import json
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -45,6 +47,9 @@ class FakeLog:
         self.seconds = seconds_per_tile
         self.names = {}
         self.broken = set()
+        self.garbled = set()
+        self.requests = 0
+        self.log_list = LOG_LIST
         self.offline = False
         self.read = []
 
@@ -52,15 +57,19 @@ class FakeLog:
         return NOW - timedelta(seconds=(self.tiles - tile) * self.seconds)
 
     def __call__(self, request):
+        self.requests += 1
         if self.offline:
             return httpx.Response(503)
         url = str(request.url)
         if url == LOG_LIST_URL:
-            return self.reply(json.dumps(LOG_LIST))
+            return self.reply(json.dumps(self.log_list))
         if url.endswith("/checkpoint"):
             return self.reply(f"origin\n{self.size}\nhash\n")
         tile = int(url.split("/tile/names/")[1].replace("x", "").replace("/", ""))
         self.read.append(tile)
+        if tile in self.garbled:
+            stream = httpx.ByteStream(b"not gzip")
+            return httpx.Response(200, headers={"Content-Encoding": "gzip"}, stream=stream)
         if tile in self.broken:
             return self.reply("broken")
         stamp = int(self.logged_at(tile).timestamp() * 1000)
@@ -75,10 +84,10 @@ class FakeLog:
         return httpx.Response(200, stream=httpx.ByteStream(text.encode()))
 
 
-def make(log, factory=lambda: Store(COLLECTOR_URL)):
+def make(log, factory=lambda: Store(COLLECTOR_URL), families="Gouda"):
     fetcher = Fetcher(None, transport=httpx.MockTransport(log), sleep=lambda s: None)
     scorer = Scorer(load_brands(CONFIG / "brands.yaml"), load_scoring(CONFIG / "scoring.yaml"))
-    settings = settings_from_env({"DATABASE_URL": COLLECTOR_URL, "LOG_FAMILIES": "Gouda"})
+    settings = settings_from_env({"DATABASE_URL": COLLECTOR_URL, "LOG_FAMILIES": families})
     return Collector(settings, factory, fetcher, scorer, lambda: NOW)
 
 
@@ -217,8 +226,11 @@ def test_network_failure_never_skips(admin, collector):
     log.offline = True
     log.size += 10 * TILE
     before = position(admin)
+    log.requests = 0
     for _ in range(7):
+        c._idle_until.clear()
         c.cycle(threading.Event())
+    assert log.requests >= 7 * 5
     assert position(admin) == before
     assert gaps(admin) == []
 
@@ -289,3 +301,110 @@ def test_second_collector_exits(admin, collector, caplog):
     other.claim_seconds = 0
     assert other.run(threading.Event()) == 2
     assert "Another collector is already running" in caplog.text
+
+
+def test_garbled_tile_is_skipped_too(admin, collector):
+    log = FakeLog(4)
+    log.garbled = {1}
+    place(admin, 1, timedelta(minutes=1))
+    c = collector(log)
+    for _ in range(5):
+        c.step(SHARD)
+    assert gaps(admin) == [(256, 512, "corrupt_tile")]
+
+
+def test_corrupt_tile_does_not_stop_a_skip(admin, collector):
+    log = FakeLog(300, seconds_per_tile=600)
+    log.broken = {150, 151}  # 150 is the first tile the search looks at
+    place(admin, 120, timedelta(hours=30))
+    collector(log).step(SHARD)
+    assert gaps(admin) == [(120 * TILE, 156 * TILE, "too_old")]
+
+
+def test_newest_tile_is_never_skipped(admin, collector):
+    log = FakeLog(5, seconds_per_tile=100_000)  # each tile takes over a day to fill
+    place(admin, 4, timedelta(hours=50))
+    collector(log).step(SHARD)
+    assert log.read[-1] == 4
+    assert gaps(admin) == []
+    assert position(admin) == 5 * TILE
+
+
+def replace_log(log, **changes):
+    log.log_list = copy.deepcopy(LOG_LIST)
+    log.log_list["operators"][0]["tiled_logs"][0].update(changes)
+
+
+def test_removed_log_records_what_was_not_read(admin, collector):
+    log = FakeLog(3)
+    replace_log(log, description="IPng Networks Gouda2027h2")
+    admin.execute(
+        "INSERT INTO positions (log_name, family, next_index, tree_size, last_entry_at)"
+        " VALUES (%s, 'Gouda', 256, 1000, %s)",
+        (SHARD.name, NOW),
+    )
+    collector(log).cycle(threading.Event())
+    assert gaps(admin) == [(256, 1000, "log_closed")]
+
+
+def test_log_that_appears_later_is_read_from_a_day_back(admin, collector):
+    log = FakeLog(300, seconds_per_tile=600)
+    replace_log(log, description="IPng Networks Gouda2027h2")
+    place(admin, 1, timedelta(minutes=1))
+    c = collector(log)
+    c.cycle(threading.Event())
+    assert 156 in log.read
+    assert min(t for t in log.read[-144:]) == 156
+
+
+def test_growth_is_noticed_without_a_full_tile(admin, collector):
+    log = FakeLog(4)
+    place(admin, 4, timedelta(minutes=1))
+    log.size += 100
+    collector(log).step(SHARD)
+    assert admin.execute("SELECT tree_size FROM positions").fetchone()[0] == 1124
+
+
+def test_stuck_family_does_not_hold_up_the_other(admin, monkeypatch):
+    release = threading.Event()
+    done = []
+
+    def work(self, family, stop):
+        if family == "Sycamore":
+            release.wait(10)
+        else:
+            done.append(family)
+        return False
+
+    monkeypatch.setattr(Collector, "_work", work)
+    c = make(FakeLog(1), families="Sycamore,Gouda")
+    c.slice_seconds = 0
+    assert c.connect()
+    start = time.monotonic()
+    c.cycle(threading.Event())
+    c.cycle(threading.Event())
+    assert time.monotonic() - start < 5
+    assert done == ["Gouda", "Gouda"]
+    release.set()
+    c.close()
+
+
+def test_connection_lost_during_work_is_recovered(admin, collector):
+    log = FakeLog(3)
+    log.names[0] = ["paytm-kyc-update.top"]
+    place(admin, 0, timedelta(minutes=1))
+
+    class Dropping(Store):
+        dropped = False
+
+        def save_batch(self, *args):
+            if not Dropping.dropped:
+                Dropping.dropped = True
+                self._conn.close()
+            super().save_batch(*args)
+
+    c = collector(log, lambda: Dropping(COLLECTOR_URL))
+    c.cycle(threading.Event())
+    c.cycle(threading.Event())
+    assert position(admin) == 768
+    assert domains(admin) == ["paytm-kyc-update.top"]

@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -28,7 +28,7 @@ from tracker.ctlog import (
 )
 from tracker.db import BatchCounts, Hit, Store
 from tracker.domains import parse_name
-from tracker.fetch import Fetcher, FetchFailed
+from tracker.fetch import BadBody, Fetcher, FetchFailed
 from tracker.scorer import Scorer
 
 log = logging.getLogger("collector")
@@ -41,6 +41,7 @@ BEHIND = timedelta(minutes=10)
 CORRUPT_ATTEMPTS = 5
 IDLE_SECONDS = 15
 PAUSED_SECONDS = 60
+STOP_WAIT = 20  # shorter than the time Docker allows before it ends the program
 LOG_LIST_EVERY = timedelta(hours=6)
 MAINTAIN_EVERY = timedelta(hours=1)
 
@@ -48,7 +49,19 @@ DatabaseLost = (psycopg.OperationalError, psycopg.InterfaceError)
 
 
 def _read_tile(fetcher: Fetcher, shard: Shard, tile: int) -> list[Entry]:
-    return parse_names_tile(fetcher.get(names_tile_url(shard, tile)), tile)
+    try:
+        return parse_names_tile(fetcher.get(names_tile_url(shard, tile)), tile)
+    except BadBody as error:
+        raise CorruptTile(str(error)) from error
+
+
+def _first_readable(fetcher: Fetcher, shard: Shard, start: int, end: int) -> datetime | None:
+    for tile in range(start, end):
+        try:
+            return _read_tile(fetcher, shard, tile)[0].logged_at
+        except CorruptTile:
+            continue
+    return None
 
 
 def find_index_at(fetcher: Fetcher, shard: Shard, tree_size: int, when: datetime) -> int:
@@ -56,7 +69,8 @@ def find_index_at(fetcher: Fetcher, shard: Shard, tree_size: int, when: datetime
     low, high = 0, tree_size // TILE
     while low < high:
         middle = (low + high) // 2
-        if _read_tile(fetcher, shard, middle)[0].logged_at < when:
+        logged_at = _first_readable(fetcher, shard, middle, high)
+        if logged_at is not None and logged_at < when:
             low = middle + 1
         else:
             high = middle
@@ -84,6 +98,9 @@ class Collector:
         self._shards: list[Shard] = []
         self._shards_checked: datetime | None = None
         self._maintained: datetime | None = None
+        self._read_back: set[str] = set()
+        self._jobs: dict[str, Future[bool]] = {}
+        self._lost: Store | None = None
         self._paused = False
         self._sizes: dict[str, int] = {}
         self._idle_until: dict[str, float] = {}
@@ -119,22 +136,26 @@ class Collector:
         full_tiles = size // TILE
         if position is None:
             start = max(full_tiles - 1, 0) * TILE
+            if shard.name in self._read_back:
+                oldest = self._clock() - MAX_BACKLOG
+                start = min(start, find_index_at(self._fetcher, shard, size, oldest))
             store.save_batch(shard, start, size, None, (), BatchCounts(0, 0, 0, 0))
             next_index, last_entry_at = start, None
         else:
             next_index, last_entry_at = position.next_index, position.last_entry_at
+            if size > position.tree_size:
+                store.save_batch(shard, next_index, size, None, (), BatchCounts(0, 0, 0, 0))
         if next_index >= full_tiles * TILE:
             return False
 
         oldest = self._clock() - MAX_BACKLOG
         if last_entry_at and last_entry_at < oldest:
-            target = find_index_at(self._fetcher, shard, size, oldest)
+            newest = (full_tiles - 1) * TILE
+            target = min(newest, find_index_at(self._fetcher, shard, size, oldest))
             if target > next_index:
                 log.warning("%s: more than 24 hours behind, skipping ahead", shard.name)
                 store.skip_to(shard, target, size, "too_old")
                 next_index = target
-                if next_index >= full_tiles * TILE:
-                    return False
 
         first = next_index // TILE
         tiles = range(first, min(first + TILES_PER_STEP, full_tiles))
@@ -145,7 +166,7 @@ class Collector:
             store.save_batch(shard, end, size, entries[-1].logged_at, hits, counts)
             return problem is None and end < full_tiles * TILE
         if isinstance(problem, CorruptTile):
-            return self._handle_corrupt(shard, first, size, problem)
+            return self._handle_corrupt(store, shard, first, size, problem)
         raise problem
 
     def _tree_size(self, shard: Shard, next_index: int | None) -> int:
@@ -169,14 +190,16 @@ class Collector:
             entries += future.result()
         return entries, None
 
-    def _handle_corrupt(self, shard: Shard, tile: int, size: int, problem: CorruptTile) -> bool:
+    def _handle_corrupt(
+        self, store: Store, shard: Shard, tile: int, size: int, problem: CorruptTile
+    ) -> bool:
         key = (shard.name, tile)
         self._corrupt[key] = self._corrupt.get(key, 0) + 1
         log.warning("%s: tile %d is unusable (%s)", shard.name, tile, problem)
         if self._corrupt[key] < CORRUPT_ATTEMPTS:
             return False
         del self._corrupt[key]
-        self._store.skip_to(shard, (tile + 1) * TILE, size, "corrupt_tile")
+        store.skip_to(shard, (tile + 1) * TILE, size, "corrupt_tile")
         return True
 
     def _score(self, entries: list[Entry]) -> tuple[list[Hit], BatchCounts]:
@@ -217,22 +240,39 @@ class Collector:
             return
         try:
             log_list = json.loads(self._fetcher.get(LOG_LIST_URL))
-            shards = select_shards(log_list, self._settings.log_families, now)
-        except (FetchFailed, ValueError, KeyError, TypeError) as error:
+            known = self._store.open_logs()
+            shards = select_shards(log_list, self._settings.log_families, now, known)
+        except (
+            FetchFailed,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            RecursionError,
+        ) as error:
             log.warning("could not refresh the log list: %s", error)
             shards = []
         if shards:
+            selected = {s.name for s in shards}
+            for name in known.keys() - selected:
+                log.info("%s: no longer followed", name)
+                self._store.close_log(name)
+            # A new log in a family already being read may have started during a stop.
+            families = set(known.values())
+            self._read_back = {
+                s.name for s in shards if s.family in families and s.name not in known
+            }
             self._shards = shards
         self._shards_checked = now
 
     def _update_state(self) -> None:
-        freshest: dict[str, datetime] = {}
-        for shard in self._shards:
-            position = self._store.position(shard.name)
-            if position and position.last_entry_at:
-                known = freshest.get(shard.family, position.last_entry_at)
-                freshest[shard.family] = max(known, position.last_entry_at)
-        behind = max((self._clock() - t for t in freshest.values()), default=timedelta())
+        positions = [self._store.position(s.name) for s in self._shards]
+        waiting = [
+            p.last_entry_at
+            for p in positions
+            if p and p.last_entry_at and p.tree_size - p.next_index >= TILE
+        ]
+        behind = max((self._clock() - t for t in waiting), default=timedelta())
         self._store.set_state("catching_up" if behind > BEHIND else "running")
 
     # --- loop -------------------------------------------------------------
@@ -244,6 +284,9 @@ class Collector:
         for shard in [s for s in self._shards if s.family == family]:
             if time.monotonic() < self._idle_until.get(shard.name, 0):
                 continue
+            store = self._store
+            if store is None:
+                return False
             try:
                 waiting = self.step(shard)
                 while waiting and not stop.is_set() and time.monotonic() < deadline:
@@ -251,6 +294,10 @@ class Collector:
             except (FetchFailed, CorruptTile, ValueError) as error:
                 log.warning("%s: %s", shard.name, error)
                 waiting = False
+            except DatabaseLost as error:
+                log.warning("%s: %s", shard.name, error)
+                self._lost = store
+                return False
             if not waiting:
                 self._idle_until[shard.name] = time.monotonic() + IDLE_SECONDS
             more = more or waiting
@@ -272,10 +319,20 @@ class Collector:
                 return PAUSED_SECONDS
             self._refresh_shards()
             families = self._settings.log_families
-            jobs = [self._family_pool.submit(self._work, f, stop) for f in families]
-            more = [job.result() for job in jobs]
+            for family in families:
+                # A family that is still waiting on a slow log does not hold up the others.
+                if family not in self._jobs:
+                    self._jobs[family] = self._family_pool.submit(self._work, family, stop)
+            wait(self._jobs.values(), timeout=self.slice_seconds + 1)
+            finished = {f: job for f, job in self._jobs.items() if job.done()}
+            for family in finished:
+                del self._jobs[family]
+            more = [job.result() for job in finished.values()]
+            if self._lost is self._store:
+                self.close()
+                return 2
             self._update_state()
-            return 0 if any(more) else IDLE_SECONDS
+            return 0 if any(more) or self._jobs else IDLE_SECONDS
         except DatabaseLost as error:
             log.warning("database connection lost, reconnecting: %s", error)
             self.close()
@@ -302,6 +359,7 @@ class Collector:
         log.info("collector started")
         while not stop.is_set():
             stop.wait(self.cycle(stop))
+        wait(self._jobs.values(), timeout=STOP_WAIT)
         if self._store:
             try:
                 self._store.set_state("stopped")
@@ -323,7 +381,7 @@ def main() -> int:
     collector = Collector(
         settings,
         lambda: Store(settings.database_url),
-        Fetcher(settings.proxy_url, sleep=stop.wait),
+        Fetcher(settings.proxy_url, sleep=stop.wait, stop=stop),
         Scorer(load_brands(config / "brands.yaml"), load_scoring(config / "scoring.yaml")),
         lambda: datetime.now(UTC),
     )

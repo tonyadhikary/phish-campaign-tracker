@@ -7,7 +7,7 @@
 {% if families %}
 <div class="scroll">
 <table>
-  <thead><tr><th>Source</th><th>Status</th><th>Newest entry</th><th>Delay</th></tr></thead>
+  <thead><tr><th>Source</th><th>Status</th><th>Read up to</th><th>Delay</th></tr></thead>
   <tbody>{% for f in families %}
     <tr><td>{{ f.family }}</td><td><span class="status {{ f.status }}">{{ labels[f.status] }}</span></td><td>{{ f.last_entry_at | when }}</td><td>{{ f.behind_seconds | age }}</td></tr>
   {% endfor %}</tbody>
@@ -33,7 +33,7 @@
 <table>
   <thead><tr><th>Log</th><th>Entries missed</th><th>Reason</th><th>Recorded</th></tr></thead>
   <tbody>{% for g in gaps %}
-    <tr><td>{{ g.log_name }}</td><td>{{ '{:,}'.format(g.to_index - g.from_index) }}</td><td>{{ 'Stopped for over 24 hours' if g.reason == 'too_old' else 'Unreadable data' }}</td><td>{{ g.created_at | when }}</td></tr>
+    <tr><td>{{ g.log_name }}</td><td>{{ '{:,}'.format(g.to_index - g.from_index) }}</td><td>{{ {'too_old': 'More than 24 hours behind', 'log_closed': 'Log closed before it was finished'}.get(g.reason, 'Unreadable data') }}</td><td>{{ g.created_at | when }}</td></tr>
   {% endfor %}</tbody>
 </table>
 </div>

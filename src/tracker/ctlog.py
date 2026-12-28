@@ -1,7 +1,7 @@
 """Understand the static certificate log format: log list, checkpoints and names tiles."""
 
 import json
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -10,6 +10,9 @@ LOG_LIST_URL = "https://www.gstatic.com/ct/log_list/v3/log_list.json"
 
 # Phishing sites mostly use short-lived free certificates, and logs are split by expiry date.
 EXPIRY_WINDOW = timedelta(days=100)
+# A log already being read is kept this long after it expires, so its last entries are read.
+DRAIN_TIME = timedelta(days=7)
+READABLE_STATES = {"qualified", "usable", "readonly", "retired"}
 
 
 class CorruptTile(Exception):
@@ -30,20 +33,27 @@ class Entry:
     names: tuple[str, ...]
 
 
-def select_shards(log_list: dict, families: Sequence[str], now: datetime) -> list[Shard]:
+def select_shards(
+    log_list: dict, families: Sequence[str], now: datetime, known: Collection[str] = ()
+) -> list[Shard]:
     shards = []
     for operator in log_list["operators"]:
         for log in operator.get("tiled_logs", []):
             family = next((f for f in families if f in log["description"]), None)
             url = log["monitoring_url"]
-            if family is None or "usable" not in log.get("state", {}):
+            if family is None or not url.startswith("https://"):
                 continue
-            if not url.startswith("https://"):
-                continue
+            state = log.get("state", {})
             interval = log["temporal_interval"]
             start = datetime.fromisoformat(interval["start_inclusive"])
             end = datetime.fromisoformat(interval["end_exclusive"])
-            if start <= now + EXPIRY_WINDOW and end > now:
+            current = "usable" in state and start <= now + EXPIRY_WINDOW and end > now
+            draining = (
+                log["description"] in known
+                and not READABLE_STATES.isdisjoint(state)
+                and end + DRAIN_TIME > now
+            )
+            if current or draining:
                 shards.append(Shard(log["description"], family, url.rstrip("/") + "/"))
     return shards
 
@@ -78,5 +88,13 @@ def parse_names_tile(body: bytes, tile: int) -> list[Entry]:
             )
             for offset, row in enumerate(rows)
         ]
-    except (ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError) as error:
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        OverflowError,
+        OSError,
+        RecursionError,
+    ) as error:
         raise CorruptTile(str(error)) from error

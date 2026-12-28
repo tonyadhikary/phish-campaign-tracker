@@ -21,6 +21,7 @@ class Scoring:
     phishing_words: frozenset[str]
     risky_suffixes: frozenset[str]
     safe_suffixes: tuple[str, ...]
+    not_lookalikes: frozenset[str]
     investigate_at: int
     alert_at: int
 
@@ -54,6 +55,7 @@ def load_scoring(path: Path) -> Scoring:
         phishing_words=frozenset(data["phishing_words"]),
         risky_suffixes=frozenset(data["risky_suffixes"]),
         safe_suffixes=tuple(data["safe_suffixes"]),
+        not_lookalikes=frozenset(data["not_lookalikes"]),
         investigate_at=data["investigate_at"],
         alert_at=data["alert_at"],
     )

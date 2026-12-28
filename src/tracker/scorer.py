@@ -35,6 +35,8 @@ class _Match:
     alias: str
     word: str
     needs_companion: bool
+    parts: tuple[str, ...]  # the words of the domain that matched
+    attached: tuple[str, ...] = ()  # phishing words joined to the brand, as in "sbikyc"
 
 
 NOTHING = Score(0, None, ())
@@ -76,6 +78,7 @@ class Scorer:
 
     def _candidates(self, name: DomainName) -> list[tuple[str, _Match]]:
         found = [pair for word in set(name.words) for pair in self._word_matches(word)]
+        found += self._joined_matches(name)
         if not name.unicode.isascii():
             labels = name.unicode.split(".")[: -(name.suffix.count(".") + 1)]
             for word in split_words(".".join(labels)):
@@ -83,20 +86,63 @@ class Scorer:
                     found += self._international_matches(word)
         return found
 
+    def _joined_matches(self, name: DomainName) -> list[tuple[str, _Match]]:
+        """Find brands split by hyphens, such as "india-post"."""
+        found = []
+        own_part = name.full.removesuffix("." + name.suffix)
+        for label in own_part.split("."):
+            words = split_words(label)
+            for size in (2, 3):
+                for i in range(len(words) - size + 1):
+                    parts = words[i : i + size]
+                    joined = "".join(parts)
+                    for brand in self._brands:
+                        if joined in brand.aliases:
+                            weak = len(joined) <= SHORT_ALIAS or joined in brand.generic_aliases
+                            match = _Match("brand_word", joined, "-".join(parts), weak, parts)
+                            found.append((brand.name, match))
+        return found
+
+    def _phishing_parts(self, text: str) -> tuple[str, ...] | None:
+        """Split text fully into phishing words, or return None."""
+        if not text:
+            return ()
+        for word in self._scoring.phishing_words:
+            if text.startswith(word):
+                rest = self._phishing_parts(text[len(word) :])
+                if rest is not None:
+                    return (word, *rest)
+        return None
+
+    def _attached_words(self, word: str, alias: str) -> tuple[str, ...]:
+        before, found, after = word.partition(alias)
+        if not found or word == alias:
+            return ()
+        first, last = self._phishing_parts(before), self._phishing_parts(after)
+        return () if first is None or last is None else first + last
+
     def _find_word_matches(self, word: str) -> tuple[tuple[str, _Match], ...]:
         found = []
         for brand in self._brands:
             for alias in brand.aliases:
+                attached = self._attached_words(word, alias)
+                if attached:
+                    match = _Match("brand_word", alias, word, False, (word,), attached)
+                    found.append((brand.name, match))
+                    continue
                 kind = self._match_kind(word, alias)
                 if kind is None:
                     continue
                 by_distance = kind == "lookalike" and _unswap(word) != alias
+                if by_distance and word in self._scoring.not_lookalikes:
+                    continue
                 weak = (
                     len(alias) <= SHORT_ALIAS
                     or alias in brand.generic_aliases
                     or (by_distance and len(alias) < LONG_ALIAS)
+                    or (by_distance and OSA.distance(word, alias) > 1)
                 )
-                found.append((brand.name, _Match(kind, alias, word, weak)))
+                found.append((brand.name, _Match(kind, alias, word, weak, (word,))))
         return tuple(found)
 
     @staticmethod
@@ -117,7 +163,10 @@ class Scorer:
     def _international_matches(self, word: str) -> list[tuple[str, _Match]]:
         skeleton = _latin_skeleton(word)
         return [
-            (brand.name, _Match("international_lookalike", alias, word, len(alias) <= SHORT_ALIAS))
+            (
+                brand.name,
+                _Match("international_lookalike", alias, word, len(alias) <= SHORT_ALIAS, ()),
+            )
             for brand in self._brands
             for alias in brand.aliases
             if skeleton == alias
@@ -125,7 +174,7 @@ class Scorer:
 
     def _total(self, name: DomainName, brand: str, match: _Match) -> Score:
         weights = self._scoring.weights
-        phishing = sorted(self._scoring.phishing_words.intersection(name.words))
+        phishing = sorted(self._scoring.phishing_words.intersection(name.words + match.attached))
         risky = name.suffix.rsplit(".", 1)[-1] in self._scoring.risky_suffixes
         if match.needs_companion and not phishing and not risky:
             return NOTHING
@@ -139,7 +188,7 @@ class Scorer:
         if risky:
             value += weights["risky_suffix"]
             reasons.append(f'Ending often used for abuse: ".{name.suffix}"')
-        if match.word.isascii() and match.word not in name.registered_words:
+        if match.parts and not set(match.parts) <= set(name.registered_words):
             value += weights["brand_in_subdomain"]
             reasons.append(f"The brand is not part of the registered name ({name.registered})")
         return Score(min(value, 100), brand, tuple(reasons))

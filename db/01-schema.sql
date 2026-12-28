@@ -18,6 +18,7 @@ CREATE TABLE positions (
     next_index bigint NOT NULL,
     tree_size bigint NOT NULL,
     last_entry_at timestamptz,
+    closed boolean NOT NULL DEFAULT false,
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 
@@ -26,7 +27,7 @@ CREATE TABLE gaps (
     log_name text NOT NULL,
     from_index bigint NOT NULL,
     to_index bigint NOT NULL,
-    reason text NOT NULL CHECK (reason IN ('too_old', 'corrupt_tile')),
+    reason text NOT NULL CHECK (reason IN ('too_old', 'corrupt_tile', 'log_closed')),
     created_at timestamptz NOT NULL DEFAULT now(),
     CHECK (to_index > from_index)
 );
