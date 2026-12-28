@@ -1,0 +1,20 @@
+# Throwaway database for tests. Everything is in memory and the passwords are not secret.
+name: phish-tracker-test
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: tracker
+      POSTGRES_PASSWORD: test
+      COLLECTOR_DB_PASSWORD: test
+      WEB_DB_PASSWORD: test
+    ports: ["127.0.0.1:55432:5432"]
+    volumes: ["./db:/docker-entrypoint-initdb.d:ro"]
+    tmpfs: [/var/lib/postgresql/data]
+    mem_limit: 256m
+    healthcheck:
+      test: pg_isready -h 127.0.0.1 -U postgres -d tracker
+      interval: 1s
+      timeout: 3s
+      retries: 60

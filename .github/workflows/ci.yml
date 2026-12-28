@@ -28,6 +28,7 @@ jobs:
       - run: pip install --require-hashes -r requirements-dev.txt
       - run: ruff check .
       - run: ruff format --check .
+      - run: docker compose -f compose.test.yaml up -d --wait
       - run: pytest
       - run: pip-audit -r requirements.txt --require-hashes
 
