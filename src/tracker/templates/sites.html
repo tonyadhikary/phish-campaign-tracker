@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Suspected sites{% endblock %}
+{% block content %}
+<h1>Suspected sites</h1>
+<p class="note">Scores come from the domain name only. A high score is a reason to look closer, not proof. Do not open these addresses.</p>
+<form method="get" action="/">
+  <label>Brand
+    <select name="brand">
+      <option value="">All brands</option>
+      {% for name in brands %}<option value="{{ name }}"{% if name == brand %} selected{% endif %}>{{ name }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Minimum score <input type="number" name="min_score" min="0" max="100" value="{{ min_score }}"></label>
+  <button>Filter</button>
+</form>
+{% if sites %}
+<div class="scroll">
+<table>
+  <thead><tr><th>Score</th><th>Address</th><th>Brand</th><th>Main reason</th><th>Found</th></tr></thead>
+  <tbody>
+  {% for s in sites %}
+    <tr>
+      <td><span class="score {{ 'alert' if s.score >= 70 else 'look' if s.score >= 40 else 'low' }}">{{ s.score }}</span></td>
+      <td><a href="/sites/{{ s.id }}"><code>{{ s.domain | defang }}</code></a></td>
+      <td>{{ s.brand }}</td>
+      <td>{{ s.reasons[0] }}</td>
+      <td>{{ s.detected_at | when }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p>No suspicious sites yet. Check <a href="/health">Health</a> to see whether data is arriving.</p>
+{% endif %}
+<nav class="pages">
+  {% if page > 1 %}<a href="/?{{ {'brand': brand, 'min_score': min_score, 'page': page - 1} | urlencode }}">Newer</a>{% endif %}
+  {% if more %}<a href="/?{{ {'brand': brand, 'min_score': min_score, 'page': page + 1} | urlencode }}">Older</a>{% endif %}
+</nav>
+{% endblock %}

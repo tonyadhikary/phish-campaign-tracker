@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Health{% endblock %}
+{% block content %}
+<h1>Health</h1>
+{% set labels = {'ok': 'Receiving data', 'catching_up': 'Catching up', 'quiet': 'Source has gone quiet', 'paused': 'Paused, storage limit reached', 'stopped': 'Stopped'} %}
+<h2>Sources</h2>
+{% if families %}
+<div class="scroll">
+<table>
+  <thead><tr><th>Source</th><th>Status</th><th>Newest entry</th><th>Delay</th></tr></thead>
+  <tbody>{% for f in families %}
+    <tr><td>{{ f.family }}</td><td><span class="status {{ f.status }}">{{ labels[f.status] }}</span></td><td>{{ f.last_entry_at | when }}</td><td>{{ f.behind_seconds | age }}</td></tr>
+  {% endfor %}</tbody>
+</table>
+</div>
+{% else %}<p>No data has arrived yet. The collector is {{ state.state | replace('_', ' ') }}.</p>{% endif %}
+<h2>Storage</h2>
+<p{% if size_warning %} class="warning"{% endif %}>Database: {{ '%.0f' | format(size_mb) }} MB of {{ limit_mb }} MB{% if size_warning %}. Collection pauses at the limit.{% endif %}</p>
+<h2>Today (UTC)</h2>
+{% if counts %}
+<div class="scroll">
+<table>
+  <thead><tr><th>Log</th><th>Entries read</th><th>Names checked</th><th>Unusable names</th><th>Matches</th></tr></thead>
+  <tbody>{% for c in counts %}
+    <tr><td>{{ c.log_name }}</td><td>{{ '{:,}'.format(c.entries) }}</td><td>{{ '{:,}'.format(c.names) }}</td><td>{{ '{:,}'.format(c.rejected) }}</td><td>{{ '{:,}'.format(c.kept) }}</td></tr>
+  {% endfor %}</tbody>
+</table>
+</div>
+{% else %}<p>Nothing read today.</p>{% endif %}
+<h2>Recent gaps</h2>
+{% if gaps %}
+<div class="scroll">
+<table>
+  <thead><tr><th>Log</th><th>Entries missed</th><th>Reason</th><th>Recorded</th></tr></thead>
+  <tbody>{% for g in gaps %}
+    <tr><td>{{ g.log_name }}</td><td>{{ '{:,}'.format(g.to_index - g.from_index) }}</td><td>{{ 'Stopped for over 24 hours' if g.reason == 'too_old' else 'Unreadable data' }}</td><td>{{ g.created_at | when }}</td></tr>
+  {% endfor %}</tbody>
+</table>
+</div>
+{% else %}<p>No gaps recorded.</p>{% endif %}
+{% endblock %}
