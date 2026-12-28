@@ -1,0 +1,145 @@
+"""Score how strongly a domain name appears to imitate a protected brand."""
+
+import unicodedata
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from functools import lru_cache
+
+from rapidfuzz.distance import OSA
+
+from tracker.config import Brand, Scoring
+from tracker.domains import DomainName, split_words
+
+SHORT_ALIAS = 4
+LONG_ALIAS = 8
+
+_DIGIT_SWAPS = str.maketrans("01354", "olesa")
+# Cyrillic and Greek letters that look like Latin ones.
+_LETTER_SWAPS = str.maketrans(
+    "\u0430\u0441\u0501\u0435\u04bb\u0456\u0458\u04cf\u043c\u043e\u0440\u0455\u0442\u0443\u0445"
+    "\u03b1\u03b5\u03b9\u03ba\u03bd\u03bf\u03c1\u03c4\u03c5\u03c7",
+    "acdehijlmopstyxaeikvoptux",
+)
+
+
+@dataclass(frozen=True)
+class Score:
+    value: int
+    brand: str | None
+    reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _Match:
+    kind: str
+    alias: str
+    word: str
+    needs_companion: bool
+
+
+NOTHING = Score(0, None, ())
+
+_REASONS = {
+    "brand_word": 'Uses the name "{alias}"',
+    "brand_inside_word": 'Contains "{alias}" inside "{word}"',
+    "lookalike": 'Looks like "{alias}" (found "{word}")',
+    "international_lookalike": 'Uses foreign letters to look like "{alias}" (found "{word}")',
+}
+
+
+def _unswap(word: str) -> str:
+    return word.translate(_DIGIT_SWAPS).replace("rn", "m").replace("vv", "w")
+
+
+def _latin_skeleton(word: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", word)
+    plain = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return plain.translate(_LETTER_SWAPS)
+
+
+def _under(domain: str, parents: Iterable[str]) -> bool:
+    return any(domain == p or domain.endswith("." + p) for p in parents)
+
+
+class Scorer:
+    def __init__(self, brands: Sequence[Brand], scoring: Scoring):
+        self._brands = brands
+        self._scoring = scoring
+        self._trusted = tuple(d for b in brands for d in b.official) + scoring.safe_suffixes
+        self._word_matches = lru_cache(maxsize=50_000)(self._find_word_matches)
+
+    def score(self, name: DomainName) -> Score:
+        candidates = self._candidates(name)
+        if not candidates or _under(name.full, self._trusted):
+            return NOTHING
+        return max((self._total(name, b, m) for b, m in candidates), key=lambda s: s.value)
+
+    def _candidates(self, name: DomainName) -> list[tuple[str, _Match]]:
+        found = [pair for word in set(name.words) for pair in self._word_matches(word)]
+        if not name.unicode.isascii():
+            labels = name.unicode.split(".")[: -(name.suffix.count(".") + 1)]
+            for word in split_words(".".join(labels)):
+                if not word.isascii():
+                    found += self._international_matches(word)
+        return found
+
+    def _find_word_matches(self, word: str) -> tuple[tuple[str, _Match], ...]:
+        found = []
+        for brand in self._brands:
+            for alias in brand.aliases:
+                kind = self._match_kind(word, alias)
+                if kind is None:
+                    continue
+                by_distance = kind == "lookalike" and _unswap(word) != alias
+                weak = (
+                    len(alias) <= SHORT_ALIAS
+                    or alias in brand.generic_aliases
+                    or (by_distance and len(alias) < LONG_ALIAS)
+                )
+                found.append((brand.name, _Match(kind, alias, word, weak)))
+        return tuple(found)
+
+    @staticmethod
+    def _match_kind(word: str, alias: str) -> str | None:
+        if word == alias:
+            return "brand_word"
+        if _unswap(word) == alias:
+            return "lookalike"
+        if len(alias) <= SHORT_ALIAS:
+            return None
+        if alias in word:
+            return "brand_inside_word"
+        allowed = 2 if len(alias) >= LONG_ALIAS else 1
+        if OSA.distance(word, alias, score_cutoff=allowed) <= allowed:
+            return "lookalike"
+        return None
+
+    def _international_matches(self, word: str) -> list[tuple[str, _Match]]:
+        skeleton = _latin_skeleton(word)
+        return [
+            (brand.name, _Match("international_lookalike", alias, word, len(alias) <= SHORT_ALIAS))
+            for brand in self._brands
+            for alias in brand.aliases
+            if skeleton == alias
+        ]
+
+    def _total(self, name: DomainName, brand: str, match: _Match) -> Score:
+        weights = self._scoring.weights
+        phishing = sorted(self._scoring.phishing_words.intersection(name.words))
+        risky = name.suffix.rsplit(".", 1)[-1] in self._scoring.risky_suffixes
+        if match.needs_companion and not phishing and not risky:
+            return NOTHING
+
+        value = weights[match.kind]
+        reasons = [_REASONS[match.kind].format(alias=match.alias, word=match.word)]
+        if phishing:
+            many = len(phishing) > 1
+            value += weights["many_phishing_words" if many else "one_phishing_word"]
+            reasons.append("Common phishing words: " + ", ".join(phishing))
+        if risky:
+            value += weights["risky_suffix"]
+            reasons.append(f'Ending often used for abuse: ".{name.suffix}"')
+        if match.word.isascii() and match.word not in name.registered_words:
+            value += weights["brand_in_subdomain"]
+            reasons.append(f"The brand is not part of the registered name ({name.registered})")
+        return Score(min(value, 100), brand, tuple(reasons))
