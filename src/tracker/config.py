@@ -13,6 +13,7 @@ class Brand:
     aliases: tuple[str, ...]
     official: tuple[str, ...]
     generic_aliases: frozenset[str]
+    exact_aliases: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,7 @@ def load_brands(path: Path) -> tuple[Brand, ...]:
             aliases=tuple(row["aliases"]),
             official=tuple(row["official"]),
             generic_aliases=frozenset(row.get("generic", ())),
+            exact_aliases=frozenset(row.get("exact", ())),
         )
         for row in rows
     )

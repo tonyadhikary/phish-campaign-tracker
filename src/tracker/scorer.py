@@ -77,7 +77,10 @@ class Scorer:
         return max((self._total(name, b, m) for b, m in candidates), key=lambda s: s.value)
 
     def _candidates(self, name: DomainName) -> list[tuple[str, _Match]]:
-        found = [pair for word in set(name.words) for pair in self._word_matches(word)]
+        # The encoded form of a foreign-letter label is not readable text.
+        labels = [x for x in name.full.split(".") if not x.startswith("xn--")]
+        readable = set(split_words(".".join(labels))) & set(name.words)
+        found = [pair for word in readable for pair in self._word_matches(word)]
         found += self._joined_matches(name)
         if not name.unicode.isascii():
             labels = name.unicode.split(".")[: -(name.suffix.count(".") + 1)]
@@ -134,7 +137,12 @@ class Scorer:
                 if kind is None:
                     continue
                 by_distance = kind == "lookalike" and _unswap(word) != alias
-                if by_distance and word in self._scoring.not_lookalikes:
+                if by_distance and (
+                    word in self._scoring.not_lookalikes
+                    or alias in brand.exact_aliases
+                    # Dropping a letter from a short name leaves too common a word ("payt").
+                    or (len(alias) <= 5 and len(word) < len(alias))
+                ):
                     continue
                 weak = (
                     len(alias) <= SHORT_ALIAS

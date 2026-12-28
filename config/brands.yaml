@@ -1,8 +1,10 @@
 # Brands to protect. "official" domains and their subdomains are never flagged.
 # "generic" aliases are ordinary words, so they need a second signal.
+# "exact" aliases are not compared by spelling distance, because ordinary words come too close.
 # Checked against each organisation's own site on 2026-12-28.
 - name: SBI
   aliases: [sbi, onlinesbi, yonosbi]
+  exact: [onlinesbi]
   official: [sbi.co.in, onlinesbi.sbi, sbi.bank.in, sbicard.com]
 - name: HDFC Bank
   aliases: [hdfc, hdfcbank]
