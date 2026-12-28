@@ -1,0 +1,73 @@
+# Controls the tracker: setup, start, stop, status, clean
+param(
+    [Parameter(Mandatory = $true, Position = 0)]
+    [ValidateSet('setup', 'start', 'stop', 'status', 'clean')]
+    [string]$Command
+)
+$ErrorActionPreference = 'Stop'
+Set-Location $PSScriptRoot
+$label = 'label=org.phish-tracker.project=phish-campaign-tracker'
+$limitMb = 2000
+
+function Assert-Success([string]$Step) {
+    if ($LASTEXITCODE -ne 0) { Write-Host "$Step failed."; exit 1 }
+}
+
+function New-Password {
+    $bytes = New-Object byte[] 24
+    $random = [Security.Cryptography.RandomNumberGenerator]::Create()
+    $random.GetBytes($bytes)
+    $random.Dispose()
+    return -join ($bytes | ForEach-Object { $_.ToString('x2') })
+}
+
+function Invoke-Setup {
+    if (Test-Path .env) { Write-Host '.env already exists, so nothing was changed.'; return }
+    if (docker volume ls -q --filter name=^phish-tracker_data$) {
+        Write-Host 'Saved data exists but .env is missing. Restore .env, because new passwords would not open the old database.'
+        exit 1
+    }
+    $lines = @(
+        "POSTGRES_PASSWORD=$(New-Password)"
+        "COLLECTOR_DB_PASSWORD=$(New-Password)"
+        "WEB_DB_PASSWORD=$(New-Password)"
+        'LOG_FAMILIES=Sycamore,Gouda'
+    )
+    [IO.File]::WriteAllText((Join-Path $PSScriptRoot '.env'), ($lines -join "`n") + "`n")
+    Write-Host 'Created .env with random passwords. Keep it private.'
+}
+
+function Show-Status {
+    docker compose ps -a --format 'table {{.Service}}\t{{.Status}}'
+    Assert-Success 'Reading container status'
+    # Shared layers are counted once per image, so the real use is a little lower.
+    $images = 0
+    foreach ($id in (docker images -q --filter $label | Sort-Object -Unique)) {
+        $images += [double](docker image inspect $id --format '{{.Size}}')
+    }
+    Write-Host ('Images (download size): {0:N0} MB' -f ($images / 1e6))
+    docker system df -v --format '{{range .Images}}{{.Repository}} {{.Size}}{{println}}{{end}}{{range .Volumes}}{{.Name}} {{.Size}}{{println}}{{end}}' |
+        Where-Object { $_ -like 'phish-tracker*' }
+    Write-Host "Target: $limitMb MB in total"
+}
+
+switch ($Command) {
+    'setup' { Invoke-Setup }
+    'start' {
+        if (-not (Test-Path .env)) { Invoke-Setup }
+        docker compose up -d --build --wait
+        Assert-Success 'Starting'
+        Write-Host 'Running at http://127.0.0.1:8080'
+    }
+    'stop' {
+        docker compose stop
+        Assert-Success 'Stopping'
+        Write-Host 'Stopped. Your data is kept.'
+    }
+    'status' { Show-Status }
+    'clean' {
+        # Only untagged images with this project's label. Data and other projects are not touched.
+        docker image prune -f --filter $label
+        Assert-Success 'Cleaning'
+    }
+}

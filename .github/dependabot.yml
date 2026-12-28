@@ -7,7 +7,7 @@ updates:
     directory: /
     schedule: {interval: weekly}
   - package-ecosystem: docker
-    directories: [/, /docker/proxy]
+    directories: [/, /docker/db, /docker/frontdoor, /docker/proxy]
     schedule: {interval: weekly}
   - package-ecosystem: docker-compose
     directory: /

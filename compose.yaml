@@ -1,0 +1,127 @@
+name: phish-tracker
+
+x-locked: &locked
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: "no"
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "1"}
+
+x-labels: &labels
+  org.phish-tracker.project: phish-campaign-tracker
+
+services:
+  db:
+    <<: *locked
+    build: {context: ., dockerfile: docker/db/Dockerfile, labels: *labels}
+    image: phish-tracker-db:local
+    user: "70:70"
+    command: [postgres, -c, max_wal_size=128MB, -c, min_wal_size=32MB, -c, shared_buffers=64MB, -c, max_connections=20]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: tracker
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run ./tracker.ps1 setup first}
+      COLLECTOR_DB_PASSWORD: ${COLLECTOR_DB_PASSWORD:?Run ./tracker.ps1 setup first}
+      WEB_DB_PASSWORD: ${WEB_DB_PASSWORD:?Run ./tracker.ps1 setup first}
+    volumes: ["data:/var/lib/postgresql/data"]
+    tmpfs: [/tmp, "/run/postgresql:uid=70,gid=70"]
+    networks: [data, page_data]
+    mem_limit: 384m
+    cpus: 1.0
+    pids_limit: 60
+    stop_grace_period: 30s
+    healthcheck:
+      # Only the final server listens on the network, not the one used during first setup.
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, tracker]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+
+  collector:
+    <<: *locked
+    build: &app {context: ., labels: *labels}
+    image: phish-tracker-app:local
+    user: "10001:10001"
+    command: [python, -m, tracker.collector]
+    environment:
+      DATABASE_URL: postgresql://tracker_collector:${COLLECTOR_DB_PASSWORD}@db/tracker
+      PROXY_URL: http://proxy:3128
+      LOG_FAMILIES: ${LOG_FAMILIES:-Sycamore,Gouda}
+    tmpfs: [/tmp]
+    networks: [data, outbound]
+    depends_on:
+      db: {condition: service_healthy}
+      proxy: {condition: service_healthy}
+    mem_limit: 256m
+    cpus: 1.5
+    pids_limit: 60
+    stop_grace_period: 25s
+
+  web:
+    <<: *locked
+    build: *app
+    image: phish-tracker-app:local
+    user: "10001:10001"
+    command: [python, -m, uvicorn, "tracker.web:app", --factory, --host, 0.0.0.0, --port, "8000", --no-access-log]
+    environment:
+      DATABASE_URL: postgresql://tracker_web:${WEB_DB_PASSWORD}@db/tracker
+    tmpfs: [/tmp]
+    networks: [page_data, page]
+    depends_on:
+      db: {condition: service_healthy}
+    mem_limit: 192m
+    cpus: 0.5
+    pids_limit: 60
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  proxy:
+    <<: *locked
+    build: {context: ., dockerfile: docker/proxy/Dockerfile, labels: *labels}
+    image: phish-tracker-proxy:local
+    user: "31:31"
+    tmpfs: [/tmp]
+    networks: [outbound, internet]
+    mem_limit: 96m
+    cpus: 0.5
+    pids_limit: 40
+    healthcheck:
+      test: [CMD, nc, -z, 127.0.0.1, "3128"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  frontdoor:
+    <<: *locked
+    build: {context: ., dockerfile: docker/frontdoor/Dockerfile, labels: *labels}
+    image: phish-tracker-frontdoor:local
+    user: "101:101"
+    ports: ["127.0.0.1:8080:8080"]
+    tmpfs: [/tmp]
+    networks: [page, edge]
+    depends_on:
+      web: {condition: service_healthy}
+    mem_limit: 48m
+    cpus: 0.25
+    pids_limit: 20
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+networks:
+  data: {internal: true}
+  page_data: {internal: true}
+  outbound: {internal: true}
+  page: {internal: true}
+  internet: {}
+  edge: {}
+
+volumes:
+  data: {}

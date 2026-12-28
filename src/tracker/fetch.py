@@ -53,6 +53,7 @@ class Fetcher:
             proxy=proxy_url,
             transport=transport,
             timeout=20,
+            limits=httpx.Limits(keepalive_expiry=60),
             follow_redirects=False,
             trust_env=False,
             headers={
