@@ -65,4 +65,4 @@ Each kind became a failing test before the rules were changed.
 
 The "after" figures come from re-scoring the same sites, so they show the effect of the change, not accuracy on new data. Some of the remaining 133 are probably harmless too, such as test systems run by companies that work with these brands. Names alone cannot settle that. Phase 2 adds the evidence needed to judge them.
 
-One pattern stands out: 51 of the 133 end in `.ph`, and many of those join unrelated brands, such as a bank with a shop or a hotel. They are a good first test for campaign grouping in phase 3.
+**Correction, 29 December 2026.** An earlier version of this page suggested that the 51 names ending in `.ph` could be a campaign. A DNS check does not support that. The `.ph` registry gives an address to names nobody has registered, and 48 of the 51 had that same address and no nameservers of their own. The other 3 had no address. They are probably not registered sites, so 85 or fewer of the 133 are worth investigating. Phase 2 detects this automatically.
