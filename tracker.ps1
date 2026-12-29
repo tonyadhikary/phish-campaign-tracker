@@ -22,21 +22,35 @@ function New-Password {
 }
 
 function Invoke-Setup {
-    if (Test-Path .env) { Write-Host '.env already exists, so nothing was changed.'; return }
-    $saved = docker volume ls -q --filter name=^phish-tracker_data$
-    Assert-Success 'Checking for saved data (is Docker Desktop running?)'
-    if ($saved) {
-        Write-Host 'Saved data exists but .env is missing. Restore .env, because new passwords would not open the old database.'
-        exit 1
+    $file = Join-Path $PSScriptRoot '.env'
+    $old = @()
+    if (Test-Path $file) { $old = @([IO.File]::ReadAllLines($file)) }
+    else {
+        $saved = docker volume ls -q --filter name=^phish-tracker_data$
+        Assert-Success 'Checking for saved data (is Docker Desktop running?)'
+        if ($saved) {
+            Write-Host 'Saved data exists but .env is missing. Restore .env, because new passwords would not open the old database.'
+            exit 1
+        }
     }
-    $lines = @(
-        "POSTGRES_PASSWORD=$(New-Password)"
-        "COLLECTOR_DB_PASSWORD=$(New-Password)"
-        "WEB_DB_PASSWORD=$(New-Password)"
-        'LOG_FAMILIES=Sycamore,Gouda'
-    )
-    [IO.File]::WriteAllText((Join-Path $PSScriptRoot '.env'), ($lines -join "`n") + "`n")
-    Write-Host 'Created .env with random passwords. Keep it private.'
+    # Lines already there are never changed. Only missing ones are added.
+    $wanted = [ordered]@{
+        POSTGRES_PASSWORD        = { New-Password }
+        COLLECTOR_DB_PASSWORD    = { New-Password }
+        WEB_DB_PASSWORD          = { New-Password }
+        INVESTIGATOR_DB_PASSWORD = { New-Password }
+        LOG_FAMILIES             = { 'Sycamore,Gouda' }
+        INVESTIGATE              = { 'off' }
+        URLSCAN_API_KEY          = { '' }
+        SAFE_BROWSING_API_KEY    = { '' }
+        DISCORD_WEBHOOK_URL      = { '' }
+    }
+    $new = @(foreach ($name in $wanted.Keys) {
+        if (-not ($old -match "^\s*$name\s*=")) { "$name=$(& $wanted[$name])" }
+    })
+    if (-not $new) { return }
+    [IO.File]::WriteAllText($file, (($old + $new) -join "`n") + "`n")
+    Write-Host "Added $($new.Count) settings to .env. Keep it private."
 }
 
 function Show-Status {
@@ -56,8 +70,14 @@ function Show-Status {
 switch ($Command) {
     'setup' { Invoke-Setup }
     'start' {
-        if (-not (Test-Path .env)) { Invoke-Setup }
-        docker compose up -d --build --wait
+        Invoke-Setup
+        docker compose build
+        Assert-Success 'Building'
+        docker compose up -d --wait db
+        Assert-Success 'Starting the database'
+        docker compose exec -T db sh /docker-entrypoint-initdb.d/03-investigation.sh
+        Assert-Success 'Updating the database'
+        docker compose up -d --wait
         Assert-Success 'Starting'
         Write-Host 'Running at http://127.0.0.1:8080'
     }

@@ -51,7 +51,7 @@ jobs:
           persist-credentials: false
       - name: Create throwaway passwords
         run: |
-          for name in POSTGRES_PASSWORD COLLECTOR_DB_PASSWORD WEB_DB_PASSWORD; do
+          for name in POSTGRES_PASSWORD COLLECTOR_DB_PASSWORD WEB_DB_PASSWORD INVESTIGATOR_DB_PASSWORD; do
             echo "$name=$(openssl rand -hex 24)" >> .env
           done
       - run: docker compose build
@@ -83,6 +83,8 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: "1"
+      - run: docker compose up -d --wait db
+      - run: docker compose exec -T db sh /docker-entrypoint-initdb.d/03-investigation.sh
       - run: docker compose up -d --wait
       - run: sh tests/safety/check_isolation.sh
       - run: sh tests/safety/check_proxy_names.sh

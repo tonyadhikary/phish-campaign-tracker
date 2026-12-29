@@ -1,10 +1,11 @@
 import gzip
 import threading
+import traceback
 
 import httpx
 import pytest
 
-from tracker.fetch import BadBody, Fetcher, FetchFailed
+from tracker.fetch import BadBody, Fetcher, FetchFailed, RateLimited
 
 URL = "https://log.example/checkpoint"
 
@@ -108,4 +109,68 @@ def test_stopping_ends_retries():
     fetcher = Fetcher(None, httpx.MockTransport(server), server.sleeps.append, stop)
     with pytest.raises(FetchFailed):
         fetcher.get(URL)
+    assert server.calls == 1
+
+
+PRIVATE = "https://discord.com/api/webhooks/1/hush-4711"
+
+
+@pytest.mark.parametrize(
+    "reply", [httpx.Response(500), httpx.Response(404), httpx.ConnectError("no hush-4711 route")]
+)
+def test_send_errors_never_contain_the_secret_address(reply, caplog):
+    with pytest.raises(FetchFailed) as error:
+        Server(reply).fetcher().send("POST", PRIVATE, json={"content": "hi"})
+    shown = "".join(traceback.format_exception(error.value)) + caplog.text
+    assert "discord.com" in str(error.value)
+    assert "hush-4711" not in shown
+
+
+def test_send_returns_status_headers_and_json():
+    seen = []
+
+    def server(request):
+        seen.append(request)
+        return httpx.Response(200, headers={"X-Left": "3"}, stream=httpx.ByteStream(b'{"a": 1}'))
+
+    fetcher = Fetcher(None, transport=httpx.MockTransport(server))
+    reply = fetcher.send("POST", URL, headers={"API-Key": "k"}, json={"url": "x"})
+    assert (reply.status, reply.headers["x-left"], reply.json()) == (200, "3", {"a": 1})
+    assert seen[0].headers["api-key"] == "k"
+    assert seen[0].read() == b'{"url":"x"}'
+
+
+def test_send_allows_expected_statuses():
+    assert Server(body(b"", 404)).fetcher().send("GET", URL, accept={200, 404}).status == 404
+
+
+@pytest.mark.parametrize(
+    "headers, wait",
+    [({"X-Rate-Limit-Reset-After": "46"}, 46), ({"Retry-After": "1.5"}, 1.5), ({}, 60)],
+)
+def test_send_reports_how_long_to_wait_without_waiting(headers, wait):
+    server = Server(httpx.Response(429, headers=headers))
+    with pytest.raises(RateLimited) as error:
+        server.fetcher().send("GET", URL)
+    assert error.value.wait == wait
+    assert (server.calls, server.sleeps) == (1, [])
+
+
+def test_send_does_not_follow_redirects():
+    server = Server(httpx.Response(302, headers={"Location": "https://other.example/"}))
+    with pytest.raises(FetchFailed):
+        server.fetcher().send("GET", URL)
+    assert server.calls == 1
+
+
+def test_send_rejects_unreadable_json():
+    with pytest.raises(BadBody):
+        Server(body(b"<html>")).fetcher().send("GET", URL).json()
+
+
+def test_posting_is_not_repeated_after_a_lost_reply():
+    # The first request may have arrived, so sending again could post twice.
+    server = Server(httpx.ReadTimeout("slow"))
+    with pytest.raises(FetchFailed):
+        server.fetcher().send("POST", URL, json={})
     assert server.calls == 1

@@ -1,9 +1,12 @@
 """Outbound requests with size limits and polite retries."""
 
+import json as jsonlib
 import threading
 import time
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -21,6 +24,28 @@ class BadBody(FetchFailed):
     """The server answered, but the content itself is unusable."""
 
 
+class RateLimited(FetchFailed):
+    """The service asked for a pause."""
+
+    def __init__(self, message: str, wait: float):
+        super().__init__(message)
+        self.wait = wait
+
+
+@dataclass(frozen=True)
+class Reply:
+    host: str
+    status: int
+    headers: httpx.Headers
+    body: bytes
+
+    def json(self):
+        try:
+            return jsonlib.loads(self.body)
+        except (ValueError, RecursionError):
+            raise BadBody(f"{self.host}: the reply is not readable") from None
+
+
 class _Retry(Exception):
     def __init__(self, message: str, wait: float | None = None):
         super().__init__(message)
@@ -32,6 +57,15 @@ def _retry_after(response: httpx.Response) -> float | None:
     return min(int(value), MAX_WAIT) if value.isdigit() else None
 
 
+def _pause(response: httpx.Response) -> float:
+    for name in ("X-Rate-Limit-Reset-After", "Retry-After"):
+        try:
+            return min(max(float(response.headers.get(name, "")), 1), 86_400)
+        except ValueError:
+            continue
+    return MAX_WAIT
+
+
 def _read_limited(response: httpx.Response) -> bytes:
     # Unpacked in bounded steps, so a tiny file cannot expand to fill the memory.
     zipped = response.headers.get("Content-Encoding", "").lower() == "gzip"
@@ -40,7 +74,7 @@ def _read_limited(response: httpx.Response) -> bytes:
     for chunk in response.iter_raw():
         body += unpacker.decompress(chunk, MAX_BODY + 1 - len(body)) if unpacker else chunk
         if len(body) > MAX_BODY:
-            raise BadBody(f"{response.url}: response is too large")
+            raise BadBody(f"{response.url.host}: response is too large")
     if unpacker and not unpacker.eof:
         raise zlib.error("response was cut short")
     return bytes(body)
@@ -88,3 +122,25 @@ class Fetcher:
             if response.status_code != 200:
                 raise FetchFailed(f"{url}: status {response.status_code}")
             return _read_limited(response)
+
+    def send(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        json: object | None = None,
+        accept: Collection[int] = (200,),
+    ) -> Reply:
+        """Make one request. Addresses and headers may hold keys, so errors name only the host."""
+        host = urlsplit(url).hostname
+        try:
+            with self._client.stream(method, url, headers=headers, json=json) as response:
+                if response.status_code == 429:
+                    raise RateLimited(f"{host}: too many requests", _pause(response))
+                if response.status_code not in accept:
+                    raise FetchFailed(f"{host}: status {response.status_code}")
+                return Reply(host, response.status_code, response.headers, _read_limited(response))
+        except (httpx.HTTPError, httpx.InvalidURL, zlib.error) as error:
+            # "from None" drops the original error, which can hold the full address.
+            raise FetchFailed(f"{host}: {type(error).__name__}") from None

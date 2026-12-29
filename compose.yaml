@@ -25,9 +25,10 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run ./tracker.ps1 setup first}
       COLLECTOR_DB_PASSWORD: ${COLLECTOR_DB_PASSWORD:?Run ./tracker.ps1 setup first}
       WEB_DB_PASSWORD: ${WEB_DB_PASSWORD:?Run ./tracker.ps1 setup first}
+      INVESTIGATOR_DB_PASSWORD: ${INVESTIGATOR_DB_PASSWORD:?Run ./tracker.ps1 setup first}
     volumes: ["data:/var/lib/postgresql/data"]
     tmpfs: [/tmp, "/run/postgresql:uid=70,gid=70"]
-    networks: [data, page_data]
+    networks: [data, page_data, investigate_data]
     mem_limit: 384m
     cpus: 1.0
     pids_limit: 60
@@ -59,6 +60,29 @@ services:
     pids_limit: 60
     stop_grace_period: 25s
 
+  investigator:
+    <<: *locked
+    build: *app
+    image: phish-tracker-app:local
+    user: "10001:10001"
+    command: [python, -m, tracker.investigator]
+    environment:
+      DATABASE_URL: postgresql://tracker_investigator:${INVESTIGATOR_DB_PASSWORD}@db/tracker
+      PROXY_URL: http://investigator-proxy:3128
+      INVESTIGATE: ${INVESTIGATE:-off}
+      URLSCAN_API_KEY: ${URLSCAN_API_KEY:-}
+      SAFE_BROWSING_API_KEY: ${SAFE_BROWSING_API_KEY:-}
+      DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
+    tmpfs: [/tmp]
+    networks: [investigate_data, investigate_out]
+    depends_on:
+      db: {condition: service_healthy}
+      investigator-proxy: {condition: service_healthy}
+    mem_limit: 192m
+    cpus: 0.5
+    pids_limit: 40
+    stop_grace_period: 25s
+
   web:
     <<: *locked
     build: *app
@@ -80,7 +104,7 @@ services:
       timeout: 5s
       retries: 6
 
-  proxy:
+  proxy: &proxy
     <<: *locked
     build: {context: ., dockerfile: docker/proxy/Dockerfile, labels: *labels}
     image: phish-tracker-proxy:local
@@ -95,6 +119,11 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+
+  investigator-proxy:
+    <<: *proxy
+    command: [/etc/squid/investigator.conf]
+    networks: [investigate_out, internet]
 
   frontdoor:
     <<: *locked
@@ -119,6 +148,9 @@ networks:
   data: {internal: true}
   page_data: {internal: true}
   outbound: {internal: true}
+  # Kept apart, so the collector cannot use the investigator's way out.
+  investigate_data: {internal: true}
+  investigate_out: {internal: true}
   page: {internal: true}
   internet: {}
   edge: {}

@@ -1,0 +1,29 @@
+# Official registration lookup for each ending, from https://data.iana.org/rdap/dns.json
+# (2026-12-29). Every host here must also be approved in docker/proxy/investigator.conf.
+com: https://rdap.verisign.com/com/v1/
+net: https://rdap.verisign.com/net/v1/
+org: https://rdap.publicinterestregistry.org/rdap/
+info: https://rdap.identitydigital.services/rdap/
+biz: https://rdap.nic.biz/
+in: https://rdap.nixiregistry.in/rdap/
+dev: https://pubapi.registry.google/rdap/
+app: https://pubapi.registry.google/rdap/
+online: https://rdap.radix.host/rdap/
+site: https://rdap.radix.host/rdap/
+tech: https://rdap.radix.host/rdap/
+store: https://rdap.radix.host/rdap/
+shop: https://rdap.gmoregistry.net/rdap/
+top: https://rdap.zdnsgtld.com/top/
+xyz: https://rdap.centralnic.com/xyz/
+icu: https://rdap.centralnic.com/icu/
+cfd: https://rdap.centralnic.com/cfd/
+sbs: https://rdap.centralnic.com/sbs/
+club: https://rdap.nic.club/
+live: https://rdap.identitydigital.services/rdap/
+ai: https://rdap.identitydigital.services/rdap/
+asia: https://rdap.identitydigital.services/rdap/
+vip: https://rdap.nic.vip/
+buzz: https://rdap.nic.buzz/
+click: https://rdap.registry.click/rdap/
+cloud: https://rdap.registry.cloud/rdap/
+uk: https://rdap.nominet.uk/uk/
