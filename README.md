@@ -2,7 +2,7 @@
 
 Finds suspected phishing sites that imitate Indian brands, using public certificate logs. It then collects public evidence about each one. It runs on a laptop at no cost. A later phase will group related sites into campaigns.
 
-**Status:** phase 1 (live collection) is measured. Phase 2 (investigation) is built and tested, but has not run on live data yet. See the [design](docs/superpowers/specs/2026-12-28-phish-campaign-tracker-design.md) and [measured results](docs/phase-1-results.md).
+**Status:** phase 1 (live collection) is measured. Phase 2 (investigation) works on live data without keys; scans and alerts are not tested live yet ([results so far](docs/phase-2-results.md)). See the [design](docs/superpowers/specs/2026-12-28-phish-campaign-tracker-design.md) and [measured results](docs/phase-1-results.md).
 
 ## How it works
 
