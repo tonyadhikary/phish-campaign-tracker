@@ -18,6 +18,11 @@ RETRY_AFTER = (
     timedelta(hours=12),
 )
 MAX_TEXT = 300
+ALERT_AT = 70
+_UNSENT = f"""
+    FROM sites s WHERE s.total >= {ALERT_AT} AND s.standing IS NULL
+    AND NOT EXISTS (SELECT FROM alerts a WHERE a.kind = 'site' AND a.site_id = s.id)
+"""
 
 
 @dataclass(frozen=True)
@@ -148,3 +153,63 @@ class CaseFile(Store):
             """,
             (mode, clean(message), Jsonb(services)),
         )
+
+    # --- alerts -------------------------------------------------------------
+
+    def alerts_started(self) -> bool:
+        return self._one("SELECT EXISTS (SELECT FROM alerts WHERE kind = 'summary') AS yes")["yes"]
+
+    def count_unsent(self, before: datetime) -> int:
+        return self._one(f"SELECT count(*) AS n {_UNSENT} AND s.detected_at < %s", (before,))["n"]
+
+    def start_alerts(self, now: datetime, before: datetime) -> None:
+        """Mark older sites as skipped, so the first connection does not cause a flood."""
+        with self._lock, self._conn.transaction():
+            self._conn.execute(
+                f"""
+                INSERT INTO alerts (kind, site_id, sent_at, skipped)
+                SELECT 'site', s.id, %s, true {_UNSENT} AND s.detected_at < %s
+                """,
+                (now, before),
+            )
+            self._conn.execute("INSERT INTO alerts (kind, sent_at) VALUES ('summary', %s)", (now,))
+
+    def alerts_since(self, when: datetime) -> int:
+        return self._one(
+            "SELECT count(*) AS n FROM alerts WHERE kind = 'site' AND NOT skipped AND sent_at > %s",
+            (when,),
+        )["n"]
+
+    def next_alert(self, waited_since: datetime) -> dict | None:
+        """The oldest unsent site whose evidence is ready, or that has waited long enough."""
+        return self._one(
+            f"""
+            SELECT s.* {_UNSENT} AND (
+                s.detected_at < %s
+                OR (SELECT count(*) FROM evidence e WHERE e.site_id = s.id
+                    AND e.status NOT IN ('pending', 'waiting')) = %s)
+            ORDER BY s.detected_at, s.id LIMIT 1
+            """,  # noqa: S608 (only fixed text is joined)
+            (waited_since, len(KINDS)),
+        )
+
+    def record_alert(
+        self, kind: str, now: datetime, site_id: int | None = None, subject: str = ""
+    ) -> None:
+        self._run(
+            """
+            INSERT INTO alerts (kind, site_id, subject, sent_at) VALUES (%s, %s, %s, %s)
+            ON CONFLICT DO NOTHING
+            """,
+            (kind, site_id, subject, now),
+        )
+
+    def last_source_alert(self, family: str) -> str | None:
+        row = self._one(
+            """
+            SELECT kind FROM alerts WHERE kind IN ('quiet', 'recovered') AND subject = %s
+            ORDER BY id DESC LIMIT 1
+            """,
+            (family,),
+        )
+        return row["kind"] if row else None

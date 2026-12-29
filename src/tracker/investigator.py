@@ -12,7 +12,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from tracker import registration, urlscan
-from tracker.casefile import KINDS, CaseFile, Job
+from tracker.alerts import Alerter
+from tracker.casefile import ALERT_AT, KINDS, CaseFile, Job
 from tracker.collector import DatabaseLost
 from tracker.config import InvestigatorSettings, investigator_settings, load_scoring
 from tracker.dns import Resolver
@@ -27,7 +28,6 @@ IDLE_SECONDS = 5
 BUSY_SECONDS = 0.5
 REPORT_EVERY = 30
 NEW_DOMAIN = timedelta(days=30)
-ALERT_AT = 70
 FIRST_COLLECT = timedelta(seconds=15)
 NEXT_COLLECT = timedelta(seconds=30)
 GIVE_UP_COLLECTING = timedelta(minutes=10)
@@ -65,6 +65,8 @@ class Investigator:
             "registration": self._registration,
             "urlscan": self._urlscan,
         }
+        webhook = settings.webhook_url if settings.mode == "full" else None
+        self._alerter = Alerter(fetcher, webhook, clock, monotonic)
         self._can_scan = settings.mode == "full" and bool(settings.urlscan_key)
 
     # --- connection -------------------------------------------------------
@@ -182,7 +184,7 @@ class Investigator:
                 "safe_browsing": bool(s.safe_browsing_key),
                 "discord": bool(s.webhook_url),
             }
-            self._case.report(s.mode, "", services)
+            self._case.report(s.mode, self._alerter.problem, services)
             self._reported = now
 
     def tick(self) -> float:
@@ -195,7 +197,9 @@ class Investigator:
             if self._settings.mode == "off":
                 return OFF_SECONDS
             self._case.enqueue()
-            return BUSY_SECONDS if self._investigate() else IDLE_SECONDS
+            busy = self._investigate()
+            self._alerter.tick(self._case)
+            return BUSY_SECONDS if busy else IDLE_SECONDS
         except DatabaseLost as error:
             log.warning("database connection lost, reconnecting: %s", error)
             self.close()

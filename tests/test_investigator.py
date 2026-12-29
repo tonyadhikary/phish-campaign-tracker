@@ -317,6 +317,31 @@ def test_adding_a_key_later_sends_what_was_waiting(admin, web, make):
     assert urlscan.submitted == 1
 
 
+def test_alerts_are_sent_only_in_full_mode(admin, web, make):
+    add_site(admin, "paytm-kyc.ph", 90)
+    UrlScan(web)
+    web.on("discord.com", lambda r: {"id": "1"})
+    hook = {"DISCORD_WEBHOOK_URL": "https://discord.com/api/webhooks/1/x"}
+    first = make("lookups", **hook)
+    first.tick()
+    assert web.to("discord.com") == []
+    first.close()
+    make("full", **hook).tick()
+    assert len(web.to("discord.com")) == 1
+
+
+def test_wrong_webhook_is_refused_without_showing_it():
+    env = {"DATABASE_URL": "x", "DISCORD_WEBHOOK_URL": "https://other.example/hush"}
+    with pytest.raises(ValueError, match="DISCORD_WEBHOOK_URL") as error:
+        investigator_settings(env)
+    assert "hush" not in str(error.value)
+
+
+def test_settings_do_not_print_keys():
+    env = {"DATABASE_URL": "x", "URLSCAN_API_KEY": "hush", "SAFE_BROWSING_API_KEY": "hush"}
+    assert "hush" not in repr(investigator_settings(env))
+
+
 def test_unknown_mode_is_refused():
     with pytest.raises(ValueError, match="INVESTIGATE"):
         investigator_settings({"DATABASE_URL": "x", "INVESTIGATE": "yes"})
