@@ -33,7 +33,7 @@ def reachable(host, port):
 def through_proxy(url):
     try:
         with httpx.Client(proxy=f"http://{proxy}:3128", trust_env=False, timeout=15) as client:
-            return client.get(url, headers={"Accept": "application/dns-json, */*"}).status_code
+            return client.get(url, headers={"Accept": "application/dns-json"}).status_code
     except httpx.ProxyError as error:
         return str(error)
     except httpx.HTTPError as error:
