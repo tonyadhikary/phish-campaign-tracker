@@ -46,6 +46,7 @@ To halve the download, set `LOG_FAMILIES=Gouda` in `.env`. Brands are in [`confi
 
 - A score is a reason to look closer, not proof that a site is criminal.
 - Two logs do not contain every certificate, and sites without a new certificate are missed.
+- Catching up takes time. After a 7.5-hour stop, one source needed about 6 hours.
 - Only domain names are checked, so a brand that appears only in a page path is missed.
 
 ## Development

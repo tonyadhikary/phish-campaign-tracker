@@ -37,6 +37,7 @@ class _Match:
     needs_companion: bool
     parts: tuple[str, ...]  # the words of the domain that matched
     attached: tuple[str, ...] = ()  # phishing words joined to the brand, as in "sbikyc"
+    buried: bool = False  # a short brand name in the middle of a longer word
 
 
 NOTHING = Score(0, None, ())
@@ -137,20 +138,33 @@ class Scorer:
                 if kind is None:
                     continue
                 by_distance = kind == "lookalike" and _unswap(word) != alias
+                generic = alias in brand.generic_aliases
+                distance = OSA.distance(word, alias) if by_distance else 0
+                chance = by_distance or kind == "brand_inside_word"
+                if chance and word in self._scoring.not_lookalikes:
+                    continue
                 if by_distance and (
-                    word in self._scoring.not_lookalikes
-                    or alias in brand.exact_aliases
+                    alias in brand.exact_aliases
+                    # Two changes to an ordinary word usually give another ordinary word.
+                    or (generic and distance > 1)
                     # Dropping a letter from a short name leaves too common a word ("payt").
                     or (len(alias) <= 5 and len(word) < len(alias))
                 ):
                     continue
                 weak = (
                     len(alias) <= SHORT_ALIAS
-                    or alias in brand.generic_aliases
+                    or generic
                     or (by_distance and len(alias) < LONG_ALIAS)
-                    or (by_distance and OSA.distance(word, alias) > 1)
+                    or distance > 1
                 )
-                found.append((brand.name, _Match(kind, alias, word, weak, (word,))))
+                # Short names often turn up by chance in the middle of random text.
+                buried = (
+                    kind == "brand_inside_word"
+                    and len(alias) < LONG_ALIAS
+                    and not word.startswith(alias)
+                    and not word.endswith(alias)
+                )
+                found.append((brand.name, _Match(kind, alias, word, weak, (word,), buried=buried)))
         return tuple(found)
 
     @staticmethod
@@ -196,7 +210,8 @@ class Scorer:
         if risky:
             value += weights["risky_suffix"]
             reasons.append(f'Ending often used for abuse: ".{name.suffix}"')
-        if match.parts and not set(match.parts) <= set(name.registered_words):
+        outside = match.parts and not set(match.parts) <= set(name.registered_words)
+        if outside and not match.buried:
             value += weights["brand_in_subdomain"]
             reasons.append(f"The brand is not part of the registered name ({name.registered})")
         return Score(min(value, 100), brand, tuple(reasons))

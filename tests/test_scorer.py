@@ -33,6 +33,10 @@ scorer = Scorer(load_brands(CONFIG / "brands.yaml"), load_scoring(CONFIG / "scor
         ("hdfcbank-kyc.example.com", 75, "HDFC Bank"),
         ("sbi.login.example.com", 75, "SBI"),
         ("incometax-refund.xyz", 80, "Income Tax Department"),
+        ("incomtax-refund.com", 70, "Income Tax Department"),
+        ("efiling-refund.com", 65, "Income Tax Department"),
+        ("mypaytmcash.top", 50, "Paytm"),
+        ("mypaytm.com", 35, "Paytm"),
     ],
 )
 def test_suspicious(raw, value, brand):
@@ -70,10 +74,41 @@ def test_suspicious(raw, value, brand):
         "mail.example.com",
         "x.cluster-local.microsoft-falcon.net",
         "apply.florencecrittenton.org",
+        # False alarms found in the 24-hour run
+        "ca-secure-filing.com",
+        "christian-eiling.chatgpt.site",
+        "feiling-fish.chatgpt.site",
+        "1ncomemax.top",
+        "incomelix.shop",
+        "incometraq.shop",
+        "incometrax.shop",
+        "citibank.example.shop",
+        "support.dcbank.org.uk",
+        "ww38.indiasport.club",
+        "payam-riviera.chatgpt.site",
+        "paytr-payment-test.example.dev",
+        "menangdicici.live",
+        "tybot-bicici.example.com",
+        "phonepe.com.mcas.ms",
+        "phonepe.com.admin-mcas-df.ms",
     ],
 )
 def test_not_flagged(raw):
     assert scorer.score(parse_name(raw)).value == 0
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "happaytms.example.com",
+        "ipphonepertagas.example.asia",
+        "xmyirctcrkkgltmucyw.example.eu",
+        "wwwicicidirect.com",
+        "productpaytmbank.ph",
+    ],
+)
+def test_short_brand_in_the_middle_of_a_word_is_kept_but_not_investigated(raw):
+    assert scorer.score(parse_name(raw)).value == 35
 
 
 def test_international_lookalike():

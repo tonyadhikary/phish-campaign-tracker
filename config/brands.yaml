@@ -27,4 +27,5 @@
 - name: Income Tax Department
   aliases: [incometax, efiling]
   generic: [incometax, efiling]
+  exact: [efiling]
   official: [incometax.gov.in]

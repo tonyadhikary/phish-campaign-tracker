@@ -22,8 +22,15 @@ risky_suffixes: [
   top, xyz, shop, online, site, icu, club, live, vip, buzz, cfd, sbs, click,
 ]
 
-# Real names that happen to look like a protected brand.
-not_lookalikes: [idfcbank, hsbcbank, hdbank, indiahost]
+# Other real names and words that happen to look like, or contain, a protected brand.
+not_lookalikes: [
+  idfcbank, hsbcbank, hdbank, citibank, dcbank, bicici, indiahost, indiasport,
+  incometrax, paytr, payam, menangdicici,
+]
 
 # Only the government, banks or the brand itself can register under these.
-safe_suffixes: [gov.in, nic.in, bank.in, sbi]
+# The mcas.ms names are made by Microsoft's security proxy when staff open the real site.
+safe_suffixes: [
+  gov.in, nic.in, bank.in, sbi,
+  mcas.ms, admin-mcas.ms, mcas-df.ms, admin-mcas-df.ms,
+]

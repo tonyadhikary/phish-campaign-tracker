@@ -1,39 +1,68 @@
 # Phase 1 results
 
-Measured on 2026-12-28 on the target laptop. The 24-hour run is **not finished**, so these are early figures from the first hour of use.
+Measured on the target laptop on 28 and 29 December 2026. The run covered 24 hours of log data, from 12:20 UTC on 28 December to 12:22 UTC on 29 December, with no gaps recorded.
 
 ## Behaviour checks
 
 | Check | Result |
 |---|---|
+| Planned stop of 65 minutes | Caught up, with no gaps |
+| Unplanned stop of about 7.5 hours | Caught up, with no gaps |
 | Collector ended abruptly | Health changed from "Receiving data" at 4 minutes to "Source has gone quiet" by 5 minutes 15 seconds |
-| Restart after an hour's backlog (simulated by moving the saved position back) | Caught up, with no gaps |
-| Catch-up speed | About 1,100 to 2,000 entries a second for Sycamore and 1,400 for Gouda |
 | Isolation | 13 of 13 checks passed; an address with a false reverse name is also refused |
+
+The unplanned stop happened when Windows Update restarted the laptop overnight. The database recovered by itself from the sudden shutdown, and the collector continued from its last saved position once it was started again. The tracker does not start by itself after a restart.
+
+## Catching up
+
+| After the 7.5-hour stop | Backlog | Time to catch up |
+|---|---|---|
+| Sycamore (Let's Encrypt) | 6.4 million entries | About 1 hour 20 minutes |
+| Gouda (IPng Networks) | 5.1 million entries | About 6 hours |
+
+Gouda averaged roughly 430 entries a second here, although it reached about 1,600 a second after the shorter stop. Its server answered some requests with "too many requests" (status 429), so its own limit is the likely cause, but this was not investigated further.
+
+At that speed, a stop close to 24 hours would take Gouda most of a day to recover from. Shorter stops are safer.
+
+## Volume
+
+| | Measured |
+|---|---|
+| New log entries, 12:46 UTC to 12:23 UTC the next day | 39.1 million |
+| Names read | About 68.6 million (includes about an hour read twice during an earlier test) |
+| Unusable names | 2,822 |
+| Different sites kept | 257 |
+| Download | About 1.2 GB for the day |
+
+The download figure is what the collector received. A few minutes before the unplanned restart are missing from it.
 
 ## Resources
 
 | | Measured | Limit |
 |---|---|---|
-| Memory, all five containers | About 155 MB | 976 MB |
-| Images (unpacked, as listed by Docker) | About 770 MB | |
-| Database volume | 49 MB | 500 MB for the database |
-| Total storage | About 820 MB | 2 GB |
+| Peak memory, all five containers | 238 MB | 976 MB |
+| Images (unpacked, as listed by Docker) | 768 MB | |
+| Database volume | 66 MB | 500 MB for the database |
+| Total storage | About 834 MB | 2 GB |
 
-Temporary space used while building images is not included.
+Memory was read every 5 minutes, so a short spike could have been missed. No readings exist for the unplanned stop. Temporary space used while building images is not included.
 
 ## Scoring
 
-The first 2.29 million entries held 3.74 million names (the simulated backlog was read twice, so there is some double counting). Of these, 181 were unusable and 91 matches were found, which came to 38 different sites.
+All 163 sites scoring 40 or more were reviewed by name only. None was visited. At least 30 (18%) were clear false alarms:
 
-Reading those 38 names showed that at least 12 of the 31 scoring 40 or more were false alarms. Most came from three rules: "onlinesbi" matching ordinary "online..." words, "payt" matching Paytm, and the encoded form of foreign-letter names. Each became a failing test before the rules were changed.
+- other real organisations, such as a different bank whose name is spelled like a protected one
+- ordinary words close to "efiling" and "incometax"
+- a short brand name appearing by chance inside random text
+- addresses that Microsoft's security proxy creates when staff open the real site
 
-This sample is too small for a precision figure, and names alone cannot prove that a site is harmful.
+Each kind became a failing test before the rules were changed.
 
-One early pattern stands out: several `.ph` names combine unrelated brands, such as a bank with a shop or a hotel. They are a good first test for campaign grouping in phase 3.
+| | Before tuning | After tuning |
+|---|---|---|
+| Score 40 or more | 163 | 133 |
+| Score 70 or more | 20 | 10 |
 
-## Still to do
+The "after" figures come from re-scoring the same sites, so they show the effect of the change, not accuracy on new data. Some of the remaining 133 are probably harmless too, such as test systems run by companies that work with these brands. Names alone cannot settle that. Phase 2 adds the evidence needed to judge them.
 
-- Cover 24 hours of log data across at least one real stop and restart of an hour or more.
-- Record peak memory, daily download, and total matches over that period.
-- Review up to 100 sites scoring 40 or more.
+One pattern stands out: 51 of the 133 end in `.ph`, and many of those join unrelated brands, such as a bank with a shop or a hotel. They are a good first test for campaign grouping in phase 3.
