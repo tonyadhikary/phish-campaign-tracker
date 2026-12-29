@@ -11,12 +11,14 @@ from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from tracker import registration
 from tracker.casefile import KINDS, CaseFile, Job
 from tracker.collector import DatabaseLost
-from tracker.config import InvestigatorSettings, investigator_settings
+from tracker.config import InvestigatorSettings, investigator_settings, load_scoring
 from tracker.dns import Resolver
 from tracker.domains import parse_name
 from tracker.fetch import Fetcher, FetchFailed, RateLimited
+from tracker.registration import load_registries
 
 log = logging.getLogger("investigator")
 
@@ -24,6 +26,7 @@ OFF_SECONDS = 30
 IDLE_SECONDS = 5
 BUSY_SECONDS = 0.5
 REPORT_EVERY = 30
+NEW_DOMAIN = timedelta(days=30)
 CHECK_AGAIN = {
     "unregistered": (timedelta(days=1), timedelta(days=7)),
     "none": (timedelta(hours=6), timedelta(hours=24)),
@@ -51,7 +54,12 @@ class Investigator:
         self._paused: dict[str, float] = {}
         self._reported: float | None = None
         self._resolver = Resolver(fetcher, monotonic)
-        self._handlers: dict[str, Callable[[Job], None]] = {"dns": self._dns}
+        self._registries = load_registries(config / "registries.yaml")
+        self._new_domain_points = load_scoring(config / "scoring.yaml").weights["new_domain"]
+        self._handlers: dict[str, Callable[[Job], None]] = {
+            "dns": self._dns,
+            "registration": self._registration,
+        }
 
     # --- connection -------------------------------------------------------
 
@@ -78,6 +86,20 @@ class Investigator:
         data = asdict(result) | {"checks": checks + 1}
         self._case.set_standing(job.site_id, "unregistered" if result.wildcard else None)
         self._case.save(job, result.status, data, again)
+
+    def _registration(self, job: Job) -> None:
+        try:
+            found = registration.look_up(self._fetcher, parse_name(job.domain), self._registries)
+        except RateLimited as error:
+            # Each ending has its own registry, so only this site waits.
+            raise FetchFailed(str(error)) from None
+        points, reasons = 0, []
+        if found.registered_at and job.logged_at - found.registered_at <= NEW_DOMAIN:
+            days = max((job.logged_at - found.registered_at).days, 0)
+            points = self._new_domain_points
+            reasons = [f"Registered {days} day{'' if days == 1 else 's'} before its certificate"]
+        self._case.set_extra(job.site_id, points, reasons)
+        self._case.save(job, found.status, found.as_data())
 
     def _investigate(self) -> bool:
         """Do one lookup. Returns False when there is nothing to do."""

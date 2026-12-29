@@ -165,6 +165,44 @@ def test_run_stops_when_asked(make):
     assert investigator.run(stop) == 0
 
 
+def registered(date):
+    return lambda r: {"events": [{"eventAction": "registration", "eventDate": date}]}
+
+
+@pytest.mark.parametrize(
+    "date, points",
+    [("2026-12-20T00:00:00Z", 15), ("2026-12-30T00:00:00Z", 15), ("2026-11-01T00:00:00Z", 0)],
+)
+def test_new_domains_gain_points_once(admin, web, make, date, points):
+    logged = datetime(2026, 12, 28, 12, tzinfo=UTC)
+    add_site(admin, "sbi.paytm-shop.com", 55, logged=logged)
+    web.on(DNS, lambda r: {"Status": 3}).on("rdap.verisign.com", registered(date))
+    investigator = make()
+    for _ in range(2):
+        for _ in range(3):
+            investigator.tick()
+        admin.execute(
+            "UPDATE evidence SET next_try_at = now(), status = 'pending' "
+            "WHERE kind = 'registration'"
+        )
+    assert admin.execute("SELECT total FROM sites").fetchone() == (55 + points,)
+    [reasons] = admin.execute("SELECT extra_reasons FROM sites").fetchone()
+    if date.startswith("2026-12-20"):
+        assert reasons == ["Registered 8 days before its certificate"]
+
+
+def test_one_busy_registry_does_not_hold_up_the_others(admin, web, make):
+    add_site(admin, "paytm-a.com", 90)
+    add_site(admin, "paytm-b.dev", 80)
+    web.on(DNS, lambda r: {"Status": 3})
+    web.on("rdap.verisign.com", lambda r: httpx.Response(429, headers={"Retry-After": "86400"}))
+    web.on("pubapi.registry.google", registered("2020-01-01T00:00:00Z"))
+    investigator = make()
+    for _ in range(6):
+        investigator.tick()
+    assert len(web.to("pubapi.registry.google")) == 1
+
+
 def test_unknown_mode_is_refused():
     with pytest.raises(ValueError, match="INVESTIGATE"):
         investigator_settings({"DATABASE_URL": "x", "INVESTIGATE": "yes"})

@@ -10,6 +10,8 @@ weights:
   many_phishing_words: 25
   risky_suffix: 15
   brand_in_subdomain: 10
+  # Added after investigating: registered 30 days or less before its certificate.
+  new_domain: 15
 
 phishing_words: [
   login, signin, verify, verification, kyc, update, secure, security, account,
