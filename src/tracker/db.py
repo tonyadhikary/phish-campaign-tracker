@@ -235,6 +235,12 @@ class Store:
     def site(self, site_id: int) -> dict | None:
         return self._one("SELECT * FROM sites WHERE id = %s", (site_id,))
 
+    def evidence(self, site_id: int) -> dict[str, dict]:
+        rows = self._all(
+            "SELECT kind, status, checked_at, data FROM evidence WHERE site_id = %s", (site_id,)
+        )
+        return {r["kind"]: r for r in rows}
+
     def health_rows(self) -> dict:
         return {
             "state": self._one("SELECT state, message, updated_at FROM collector_state"),

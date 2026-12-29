@@ -1,0 +1,173 @@
+"""Collect public evidence about suspected sites. Only approved services are ever contacted."""
+
+import logging
+import os
+import signal
+import sys
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from tracker.casefile import KINDS, CaseFile, Job
+from tracker.collector import DatabaseLost
+from tracker.config import InvestigatorSettings, investigator_settings
+from tracker.dns import Resolver
+from tracker.domains import parse_name
+from tracker.fetch import Fetcher, FetchFailed, RateLimited
+
+log = logging.getLogger("investigator")
+
+OFF_SECONDS = 30
+IDLE_SECONDS = 5
+BUSY_SECONDS = 0.5
+REPORT_EVERY = 30
+CHECK_AGAIN = {
+    "unregistered": (timedelta(days=1), timedelta(days=7)),
+    "none": (timedelta(hours=6), timedelta(hours=24)),
+}
+
+
+class Investigator:
+    claim_seconds = 10.0
+
+    def __init__(
+        self,
+        settings: InvestigatorSettings,
+        casefile_factory: Callable[[], CaseFile],
+        fetcher: Fetcher,
+        config: Path,
+        clock: Callable[[], datetime],
+        monotonic: Callable[[], float] = time.monotonic,
+    ):
+        self._settings = settings
+        self._casefile_factory = casefile_factory
+        self._fetcher = fetcher
+        self._clock = clock
+        self._monotonic = monotonic
+        self._case: CaseFile | None = None
+        self._paused: dict[str, float] = {}
+        self._reported: float | None = None
+        self._resolver = Resolver(fetcher, monotonic)
+        self._handlers: dict[str, Callable[[Job], None]] = {"dns": self._dns}
+
+    # --- connection -------------------------------------------------------
+
+    def connect(self) -> bool:
+        case = self._casefile_factory()
+        if not case.claim_investigator():
+            case.close()
+            return False
+        self._case = case
+        return True
+
+    def close(self) -> None:
+        if self._case:
+            self._case.close()
+            self._case = None
+
+    # --- lookups ----------------------------------------------------------
+
+    def _dns(self, job: Job) -> None:
+        result = self._resolver.look_up(parse_name(job.domain))
+        checks = job.data.get("checks", 0)
+        waits = CHECK_AGAIN.get("unregistered" if result.wildcard else result.status, ())
+        again = self._clock() + waits[checks] if checks < len(waits) else None
+        data = asdict(result) | {"checks": checks + 1}
+        self._case.set_standing(job.site_id, "unregistered" if result.wildcard else None)
+        self._case.save(job, result.status, data, again)
+
+    def _investigate(self) -> bool:
+        """Do one lookup. Returns False when there is nothing to do."""
+        now = self._monotonic()
+        waiting = {kind for kind, until in self._paused.items() if now < until}
+        job = self._case.next_job(self._clock(), waiting | (set(KINDS) - set(self._handlers)))
+        if job is None:
+            return False
+        try:
+            self._handlers[job.kind](job)
+        except RateLimited as error:
+            log.info("%s lookups pause for %d seconds: %s", job.kind, error.wait, error)
+            self._paused[job.kind] = now + error.wait
+        except FetchFailed as error:
+            log.warning("%s for site %d: %s", job.kind, job.site_id, error)
+            self._case.retry(job, self._clock(), str(error))
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError) as error:
+            # A service changed its reply. The site is tried again, and the rest carry on.
+            log.warning("%s for site %d: %s", job.kind, job.site_id, type(error).__name__)
+            self._case.retry(job, self._clock(), "The service sent an unexpected reply")
+        return True
+
+    # --- loop -------------------------------------------------------------
+
+    def _report(self) -> None:
+        now = self._monotonic()
+        if self._reported is None or now - self._reported >= REPORT_EVERY:
+            s = self._settings
+            services = {
+                "urlscan": bool(s.urlscan_key),
+                "safe_browsing": bool(s.safe_browsing_key),
+                "discord": bool(s.webhook_url),
+            }
+            self._case.report(s.mode, "", services)
+            self._reported = now
+
+    def tick(self) -> float:
+        """Do one round of work. Returns how many seconds to wait before the next."""
+        try:
+            if self._case is None and not self.connect():
+                log.warning("waiting for the previous database connection to end")
+                return IDLE_SECONDS
+            self._report()
+            if self._settings.mode == "off":
+                return OFF_SECONDS
+            self._case.enqueue()
+            return BUSY_SECONDS if self._investigate() else IDLE_SECONDS
+        except DatabaseLost as error:
+            log.warning("database connection lost, reconnecting: %s", error)
+            self.close()
+            return 2
+
+    def run(self, stop: threading.Event) -> int:
+        deadline = self._monotonic() + self.claim_seconds
+        while self._case is None and not stop.is_set():
+            try:
+                if self.connect():
+                    break
+                if self._monotonic() >= deadline:
+                    log.error("Another investigator is already running")
+                    return 2
+            except DatabaseLost as error:
+                log.warning("waiting for the database: %s", error)
+            stop.wait(1)
+        log.info("investigator started, mode: %s", self._settings.mode)
+        while not stop.is_set():
+            stop.wait(self.tick())
+        self.close()
+        log.info("investigator stopped")
+        return 0
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    # These print full addresses, which may hold keys.
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+    settings = investigator_settings(os.environ)
+    stop = threading.Event()
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: stop.set())
+    investigator = Investigator(
+        settings,
+        lambda: CaseFile(settings.database_url),
+        Fetcher(settings.proxy_url, sleep=stop.wait, stop=stop),
+        Path(os.environ.get("CONFIG_DIR", "config")),
+        lambda: datetime.now(UTC),
+    )
+    return investigator.run(stop)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

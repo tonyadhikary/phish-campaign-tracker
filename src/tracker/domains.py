@@ -9,6 +9,9 @@ import tldextract
 _extract = tldextract.TLDExtract(
     suffix_list_urls=(), cache_dir=None, include_psl_private_domains=True
 )
+_extract_public = tldextract.TLDExtract(
+    suffix_list_urls=(), cache_dir=None, include_psl_private_domains=False
+)
 _LABEL = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
 _SEPARATORS = re.compile(r"[._-]+")
 
@@ -56,6 +59,13 @@ def parse_name(raw: str) -> DomainName | None:
         registered_words=split_words(parts.domain),
         unicode=_to_unicode(name),
     )
+
+
+def shared_platform(name: DomainName) -> str | None:
+    """The platform behind a name such as "shop.workers.dev", where anyone can add a name."""
+    parts = _extract_public(name.full)
+    owner = f"{parts.domain}.{parts.suffix}"
+    return owner if owner != name.registered else None
 
 
 def defang(domain: str) -> str:

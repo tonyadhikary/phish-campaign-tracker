@@ -1,0 +1,131 @@
+"""The investigator's storage: work still to do, evidence, alerts and blocklist times."""
+
+from collections.abc import Collection
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from psycopg.types.json import Jsonb
+
+from tracker.db import Store
+
+INVESTIGATOR_LOCK = 7_401_002
+INVESTIGATE_AT = 40
+KINDS = ("dns", "registration", "urlscan")
+RETRY_AFTER = (
+    timedelta(minutes=5),
+    timedelta(minutes=30),
+    timedelta(hours=2),
+    timedelta(hours=12),
+)
+MAX_TEXT = 300
+
+
+@dataclass(frozen=True)
+class Job:
+    site_id: int
+    domain: str
+    total: int
+    standing: str | None
+    logged_at: datetime
+    kind: str
+    status: str
+    attempts: int
+    data: dict
+
+
+def clean(value):
+    """Outside text loses control characters and anything past a sensible length."""
+    if isinstance(value, str):
+        return "".join(c for c in value if c.isprintable())[:MAX_TEXT]
+    if isinstance(value, dict):
+        return {k: clean(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [clean(v) for v in value]
+    return value
+
+
+class CaseFile(Store):
+    def claim_investigator(self) -> bool:
+        return self._one("SELECT pg_try_advisory_lock(%s) AS ok", (INVESTIGATOR_LOCK,))["ok"]
+
+    def _run(self, query: str, params=()) -> int:
+        with self._lock:
+            return self._conn.execute(query, params).rowcount
+
+    # --- work -------------------------------------------------------------
+
+    def enqueue(self) -> int:
+        """Add work for sites that have none yet."""
+        return self._run(
+            """
+            INSERT INTO evidence (site_id, kind)
+            SELECT s.id, k FROM sites s CROSS JOIN unnest(%s::text[]) AS k
+            WHERE s.score >= %s
+              AND NOT EXISTS (SELECT FROM evidence e WHERE e.site_id = s.id AND e.kind = k)
+            ON CONFLICT DO NOTHING
+            """,
+            (list(KINDS), INVESTIGATE_AT),
+        )
+
+    def next_job(self, now: datetime, skip: Collection[str] = ()) -> Job | None:
+        """The most suspicious site first. Page evidence waits for the other lookups."""
+        row = self._one(
+            """
+            SELECT e.site_id, s.domain, s.total, s.standing, s.logged_at,
+                   e.kind, e.status, e.attempts, e.data
+            FROM evidence e JOIN sites s ON s.id = e.site_id
+            WHERE e.next_try_at <= %s AND NOT e.kind = ANY(%s)
+              AND (e.kind <> 'urlscan' OR NOT EXISTS (
+                  SELECT FROM evidence o
+                  WHERE o.site_id = e.site_id AND o.kind <> 'urlscan' AND o.status = 'pending'))
+            ORDER BY s.total DESC, s.detected_at DESC, s.id, e.kind LIMIT 1
+            """,
+            (now, list(skip)),
+        )
+        return Job(**row) if row else None
+
+    def save(self, job: Job, status: str, data: dict, next_try_at: datetime | None = None) -> None:
+        self._run(
+            """
+            UPDATE evidence SET status = %s, data = %s, next_try_at = %s, attempts = 0,
+                checked_at = now()
+            WHERE site_id = %s AND kind = %s
+            """,
+            (status, Jsonb(clean(data)), next_try_at, job.site_id, job.kind),
+        )
+
+    def retry(self, job: Job, now: datetime, reason: str) -> None:
+        """Try again later. When that keeps failing, an earlier result is kept."""
+        tries = job.attempts + 1
+        again = now + RETRY_AFTER[job.attempts] if job.attempts < len(RETRY_AFTER) else None
+        status, data = job.status, job.data
+        if job.status in ("pending", "waiting"):
+            data = data | {"reason": reason}
+            status = job.status if again else "failed"
+        self._run(
+            """
+            UPDATE evidence SET status = %s, data = %s, attempts = %s, next_try_at = %s
+            WHERE site_id = %s AND kind = %s
+            """,
+            (status, Jsonb(clean(data)), tries, again, job.site_id, job.kind),
+        )
+
+    # --- conclusions about a site -------------------------------------------
+
+    def set_extra(self, site_id: int, points: int, reasons: list[str]) -> None:
+        self._run(
+            "UPDATE sites SET extra_points = %s, extra_reasons = %s WHERE id = %s",
+            (points, Jsonb(clean(reasons)), site_id),
+        )
+
+    def set_standing(self, site_id: int, standing: str | None) -> None:
+        self._run("UPDATE sites SET standing = %s WHERE id = %s", (standing, site_id))
+
+    def report(self, mode: str, message: str, services: dict[str, bool]) -> None:
+        self._run(
+            """
+            UPDATE investigator_state
+            SET mode = %s, message = %s, services = %s, updated_at = now()
+            """,
+            (mode, clean(message), Jsonb(services)),
+        )

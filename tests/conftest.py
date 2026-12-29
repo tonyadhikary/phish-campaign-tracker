@@ -1,10 +1,14 @@
+import json
 import os
 
+import httpx
 import psycopg
 import pytest
 
+from tracker.casefile import CaseFile
 from tracker.db import Store
 from tracker.domains import parse_name
+from tracker.fetch import Fetcher
 
 HOST = os.environ.get("TEST_DB_HOST", "127.0.0.1:55432")
 ADMIN_URL = f"postgresql://postgres:test@{HOST}/tracker"
@@ -45,3 +49,48 @@ def store(admin):
     s = Store(COLLECTOR_URL)
     yield s
     s.close()
+
+
+class FakeWeb:
+    """Stands in for the outside services. Tests never go online."""
+
+    def __init__(self):
+        self.requests = []
+        self.answers = {}
+
+    def on(self, host, answer):
+        """answer: a function of the request returning JSON data, a Response, or an exception"""
+        self.answers[host] = answer
+        return self
+
+    def __call__(self, request):
+        self.requests.append(request)
+        reply = self.answers[request.url.host](request)
+        if isinstance(reply, Exception):
+            raise reply
+        if isinstance(reply, httpx.Response):
+            return reply
+        return json_reply(reply)
+
+    def to(self, host):
+        return [r for r in self.requests if r.url.host == host]
+
+    def fetcher(self):
+        return Fetcher(None, transport=httpx.MockTransport(self), sleep=lambda s: None)
+
+
+def json_reply(data, status=200, headers=None):
+    content = httpx.ByteStream(json.dumps(data).encode())
+    return httpx.Response(status, headers=headers, stream=content)
+
+
+@pytest.fixture
+def web():
+    return FakeWeb()
+
+
+@pytest.fixture
+def casefile(admin):
+    c = CaseFile(INVESTIGATOR_URL)
+    yield c
+    c.close()
