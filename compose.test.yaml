@@ -2,7 +2,7 @@
 name: phish-tracker-test
 services:
   db:
-    image: postgres:17-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_USER: postgres
       POSTGRES_DB: tracker
