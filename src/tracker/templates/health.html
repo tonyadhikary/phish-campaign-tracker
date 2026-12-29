@@ -14,6 +14,11 @@
 </table>
 </div>
 {% else %}<p>No data has arrived yet. The collector is {{ state.state | replace('_', ' ') }}.</p>{% endif %}
+<h2>Investigating</h2>
+<p><span class="status {{ 'ok' if investigator == 'Running' else 'stopped' }}">{{ investigator }}</span>. {{ investigation.waiting }} lookups waiting, {{ investigation.finished }} finished, {{ investigation.failed }} failed.</p>
+{% if investigation.message %}<p class="warning">{{ investigation.message }}</p>{% endif %}
+{% set names = {'urlscan': 'urlscan', 'safe_browsing': 'Google Safe Browsing', 'discord': 'Discord'} %}
+<p class="note">Keys: {% for name, label in names.items() %}{{ label }} {{ 'set' if investigation.services.get(name) else 'not set' }}{% if not loop.last %}, {% endif %}{% endfor %}</p>
 <h2>Storage</h2>
 <p{% if size_warning %} class="warning"{% endif %}>Database: {{ '%.0f' | format(size_mb) }} MB of {{ limit_mb }} MB{% if size_warning %}. Collection pauses at the limit.{% endif %}</p>
 <h2>Today (UTC)</h2>

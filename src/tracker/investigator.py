@@ -11,7 +11,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from tracker import registration
+from tracker import registration, urlscan
 from tracker.casefile import KINDS, CaseFile, Job
 from tracker.collector import DatabaseLost
 from tracker.config import InvestigatorSettings, investigator_settings, load_scoring
@@ -27,6 +27,10 @@ IDLE_SECONDS = 5
 BUSY_SECONDS = 0.5
 REPORT_EVERY = 30
 NEW_DOMAIN = timedelta(days=30)
+ALERT_AT = 70
+FIRST_COLLECT = timedelta(seconds=15)
+NEXT_COLLECT = timedelta(seconds=30)
+GIVE_UP_COLLECTING = timedelta(minutes=10)
 CHECK_AGAIN = {
     "unregistered": (timedelta(days=1), timedelta(days=7)),
     "none": (timedelta(hours=6), timedelta(hours=24)),
@@ -59,7 +63,9 @@ class Investigator:
         self._handlers: dict[str, Callable[[Job], None]] = {
             "dns": self._dns,
             "registration": self._registration,
+            "urlscan": self._urlscan,
         }
+        self._can_scan = settings.mode == "full" and bool(settings.urlscan_key)
 
     # --- connection -------------------------------------------------------
 
@@ -69,6 +75,8 @@ class Investigator:
             case.close()
             return False
         self._case = case
+        if self._can_scan:
+            case.reopen_unsent_scans()
         return True
 
     def close(self) -> None:
@@ -85,6 +93,8 @@ class Investigator:
         again = self._clock() + waits[checks] if checks < len(waits) else None
         data = asdict(result) | {"checks": checks + 1}
         self._case.set_standing(job.site_id, "unregistered" if result.wildcard else None)
+        if job.standing and not result.wildcard:
+            self._case.reopen_scan(job.site_id)
         self._case.save(job, result.status, data, again)
 
     def _registration(self, job: Job) -> None:
@@ -100,6 +110,45 @@ class Investigator:
             reasons = [f"Registered {days} day{'' if days == 1 else 's'} before its certificate"]
         self._case.set_extra(job.site_id, points, reasons)
         self._case.save(job, found.status, found.as_data())
+
+    def _urlscan(self, job: Job) -> None:
+        key, now = self._settings.urlscan_key, self._clock()
+        if job.status == "waiting":
+            self._collect(job, key, now)
+            return
+        if job.standing:
+            reason = "Not looked up, because the name is probably not registered"
+            self._case.save(job, "none", {"reason": reason})
+            return
+        scan = urlscan.search(self._fetcher, job.domain, key)
+        if scan:
+            self._case.save(job, "done", asdict(scan))
+        elif job.total < ALERT_AT:
+            reason = f"No public scan in the last 30 days. New ones need a score of {ALERT_AT}"
+            self._case.save(job, "none", {"reason": reason})
+        elif not self._can_scan:
+            why = "sending new scans is switched off" if key else "no urlscan key is set"
+            reason = f"No public scan in the last 30 days, and {why}"
+            self._case.save(job, "unavailable", {"reason": reason, "unsent": True})
+        else:
+            try:
+                scan_id = urlscan.submit(self._fetcher, job.domain, key)
+            except urlscan.Refused as error:
+                self._case.save(job, "unavailable", {"reason": f"urlscan refused: {error}"})
+                return
+            log.info("site %d sent to urlscan", job.site_id)
+            data = {"scan_id": scan_id, "sent_at": now.isoformat()}
+            self._case.save(job, "waiting", data, now + FIRST_COLLECT)
+
+    def _collect(self, job: Job, key: str | None, now: datetime) -> None:
+        scan = urlscan.collect(self._fetcher, job.data["scan_id"], job.domain, key)
+        if scan:
+            self._case.save(job, "done", asdict(scan))
+        elif now - datetime.fromisoformat(job.data["sent_at"]) > GIVE_UP_COLLECTING:
+            reason = "urlscan did not finish the scan"
+            self._case.save(job, "unavailable", job.data | {"reason": reason})
+        else:
+            self._case.save(job, "waiting", job.data, now + NEXT_COLLECT)
 
     def _investigate(self) -> bool:
         """Do one lookup. Returns False when there is nothing to do."""

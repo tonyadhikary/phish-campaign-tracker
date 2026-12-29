@@ -203,6 +203,120 @@ def test_one_busy_registry_does_not_hold_up_the_others(admin, web, make):
     assert len(web.to("pubapi.registry.google")) == 1
 
 
+SCAN = "01a2c247-0c69-724b-abdc-9d3e49b8c9d8"
+KEY = {"URLSCAN_API_KEY": "key-1"}
+
+
+class UrlScan:
+    """A stand-in for urlscan: nothing scanned yet, and scans finish after some checks."""
+
+    def __init__(self, web, unfinished=1):
+        self.unfinished = unfinished
+        self.submitted = 0
+        web.on("urlscan.io", self).on(DNS, lambda r: {"Status": 3})
+
+    def __call__(self, request):
+        if request.method == "POST":
+            self.submitted += 1
+            return {"uuid": SCAN}
+        if "/result/" in request.url.path:
+            self.unfinished -= 1
+            if self.unfinished >= 0:
+                return json_reply({}, 404)
+            return {"page": {"title": "Sign in"}, "task": {}, "verdicts": {}}
+        return {"results": []}
+
+
+def test_high_score_is_scanned_and_collected(admin, web, make, clock):
+    add_site(admin, "paytm-kyc.ph", 70)
+    urlscan = UrlScan(web)
+    investigator = make("full", **KEY)
+    for _ in range(3):
+        investigator.tick()
+    status, again, _ = row(admin, "urlscan")
+    assert (status, again - clock.now) == ("waiting", timedelta(seconds=15))
+    clock.now = again
+    investigator.tick()
+    status, again, _ = row(admin, "urlscan")
+    assert (status, again - clock.now) == ("waiting", timedelta(seconds=30))
+    clock.now = again
+    investigator.tick()
+    status, again, data = row(admin, "urlscan")
+    assert (status, again, data["title"]) == ("done", None, "Sign in")
+    assert urlscan.submitted == 1
+
+
+def test_scan_that_never_finishes(admin, web, make, clock):
+    add_site(admin, "paytm-kyc.ph", 70)
+    UrlScan(web, unfinished=99)
+    investigator = make("full", **KEY)
+    for _ in range(30):
+        investigator.tick()
+        clock.now += timedelta(seconds=30)
+    status, again, data = row(admin, "urlscan")
+    assert (status, again) == ("unavailable", None)
+    assert "did not finish" in data["reason"]
+
+
+@pytest.mark.parametrize(
+    "mode, score, env, status, reason",
+    [
+        ("full", 69, KEY, "none", "No public scan"),
+        ("full", 70, {}, "unavailable", "no urlscan key"),
+        ("lookups", 70, KEY, "unavailable", "switched off"),
+    ],
+)
+def test_nothing_is_submitted_without_all_conditions(
+    admin, web, make, mode, score, env, status, reason
+):
+    add_site(admin, "paytm-kyc.ph", score)
+    urlscan = UrlScan(web)
+    investigator = make(mode, **env)
+    for _ in range(5):
+        investigator.tick()
+    found, _, data = row(admin, "urlscan")
+    assert found == status and reason in data["reason"]
+    assert urlscan.submitted == 0
+
+
+def test_unregistered_names_are_not_sent_to_urlscan(admin, web, make):
+    add_site(admin, "paytm-kyc.ph", 90)
+    UrlScan(web)
+    web.on(DNS, wildcard)
+    investigator = make("full", **KEY)
+    for _ in range(5):
+        investigator.tick()
+    assert web.to("urlscan.io") == []
+    assert "probably not registered" in row(admin, "urlscan")[2]["reason"]
+
+
+def test_site_registered_later_is_then_scanned(admin, web, make, clock):
+    add_site(admin, "paytm-kyc.ph", 90)
+    urlscan = UrlScan(web)
+    web.on(DNS, wildcard)
+    investigator = make("full", **KEY)
+    for _ in range(5):
+        investigator.tick()
+    clock.now += timedelta(days=1)
+    web.on(DNS, lambda r: {"Status": 0, "Answer": [{"type": 2, "data": "ns.example."}]})
+    for _ in range(5):
+        investigator.tick()
+    assert urlscan.submitted == 1
+
+
+def test_adding_a_key_later_sends_what_was_waiting(admin, web, make):
+    add_site(admin, "paytm-kyc.ph", 90)
+    urlscan = UrlScan(web)
+    first = make("full")
+    for _ in range(5):
+        first.tick()
+    first.close()
+    second = make("full", **KEY)
+    for _ in range(5):
+        second.tick()
+    assert urlscan.submitted == 1
+
+
 def test_unknown_mode_is_refused():
     with pytest.raises(ValueError, match="INVESTIGATE"):
         investigator_settings({"DATABASE_URL": "x", "INVESTIGATE": "yes"})

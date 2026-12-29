@@ -110,6 +110,25 @@ class CaseFile(Store):
             (status, Jsonb(clean(data)), tries, again, job.site_id, job.kind),
         )
 
+    def reopen_scan(self, site_id: int) -> None:
+        """A name that looked unregistered now belongs to someone."""
+        self._run(
+            """
+            UPDATE evidence SET status = 'pending', next_try_at = now(), attempts = 0, data = '{}'
+            WHERE site_id = %s AND kind = 'urlscan'
+            """,
+            (site_id,),
+        )
+
+    def reopen_unsent_scans(self) -> None:
+        """Sending has been switched on since these sites were looked at."""
+        self._run(
+            """
+            UPDATE evidence SET status = 'pending', next_try_at = now(), attempts = 0, data = '{}'
+            WHERE kind = 'urlscan' AND data ? 'unsent'
+            """
+        )
+
     # --- conclusions about a site -------------------------------------------
 
     def set_extra(self, site_id: int, points: int, reasons: list[str]) -> None:

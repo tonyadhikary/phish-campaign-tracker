@@ -241,6 +241,18 @@ class Store:
         )
         return {r["kind"]: r for r in rows}
 
+    def investigation(self) -> dict:
+        """The investigator's state and how much work is in each condition."""
+        counts = self._one(
+            """
+            SELECT count(*) FILTER (WHERE status IN ('pending', 'waiting')) AS waiting,
+                   count(*) FILTER (WHERE status = 'failed') AS failed,
+                   count(*) FILTER (WHERE status IN ('done', 'none', 'unavailable')) AS finished
+            FROM evidence
+            """
+        )
+        return self._one("SELECT * FROM investigator_state") | counts
+
     def health_rows(self) -> dict:
         return {
             "state": self._one("SELECT state, message, updated_at FROM collector_state"),

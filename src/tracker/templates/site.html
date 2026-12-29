@@ -6,6 +6,46 @@
 {% if site.standing %}<p class="warning">Probably not registered. The registry gives this address to names nobody owns.</p>{% endif %}
 <h2>Why it was flagged</h2>
 <ul>{% for reason in site.reasons %}<li>{{ reason }}</li>{% endfor %}{% for reason in site.extra_reasons %}<li>{{ reason }}</li>{% endfor %}</ul>
+{% macro missing(e) %}{% if not e or e.status == 'pending' %}<p class="note">Not checked yet.{% if e and e.data.reason %} Last try: {{ e.data.reason }}{% endif %}</p>
+{% elif e.status == 'waiting' %}<p class="note">Waiting for the scan to finish.</p>
+{% elif e.status == 'failed' %}<p class="warning">Could not be checked. {{ e.data.reason }}</p>
+{% elif e.status == 'unavailable' %}<p class="note">Unavailable. {{ e.data.reason }}</p>
+{% elif e.data.reason %}<p class="note">{{ e.data.reason }}</p>{% endif %}
+{% if e and e.checked_at %}<p class="note">Checked {{ e.checked_at | when }}</p>{% endif %}{% endmacro %}
+{% set dns, reg, scan = evidence.dns, evidence.registration, evidence.urlscan %}
+<h2>Address and network</h2>
+{% if dns and dns.status == 'none' %}<p>This name has no address at the moment.</p>{% endif %}
+{% if dns and dns.status == 'done' %}
+<dl>
+  <dt>Addresses</dt><dd>{% for a in dns.data.addresses %}<code>{{ a }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</dd>
+  {% for n in dns.data.networks %}<dt>Network</dt><dd>{{ n.owner or 'Unknown owner' }} (AS{{ n.asn }}, {{ n.prefix }}, {{ n.country }})</dd>{% endfor %}
+  {% if dns.data.cname %}<dt>Points to</dt><dd><code>{{ dns.data.cname | bare }}</code></dd>{% endif %}
+  <dt>Nameservers</dt><dd>{% for n in dns.data.nameservers %}<code>{{ n | bare }}</code>{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}</dd>
+</dl>
+{% endif %}
+{{ missing(dns) }}
+<h2>Registration</h2>
+{% if reg and reg.status == 'done' %}
+<dl>
+  <dt>Registered</dt><dd>{{ reg.data.registered_at | day }}</dd>
+  <dt>Expires</dt><dd>{{ reg.data.expires_at | day }}</dd>
+  <dt>Registrar</dt><dd>{{ reg.data.registrar or 'not given' }}</dd>
+</dl>
+{% endif %}
+{{ missing(reg) }}
+<h2>Page</h2>
+{% if scan and scan.status == 'done' %}
+{% set link = scan.data.scan_id | scan_link %}
+<dl>
+  <dt>Title</dt><dd>{{ scan.data.title or 'none' }}</dd>
+  <dt>Ended up at</dt><dd>{% if scan.data.final_domain %}<code>{{ scan.data.final_domain | defang }}</code>{% else %}not given{% endif %}</dd>
+  <dt>Reply</dt><dd>{{ scan.data.http_status or 'not given' }}{% if scan.data.server %}, {{ scan.data.server }}{% endif %}</dd>
+  <dt>urlscan's verdict</dt><dd>{{ {true: 'Malicious', false: 'Not marked as malicious'}.get(scan.data.malicious, 'not given') }}</dd>
+  <dt>Scanned</dt><dd>{{ scan.data.scanned_at | day }}</dd>
+</dl>
+{% if link %}<p><a href="{{ link }}" rel="noreferrer noopener" target="_blank">See the scan and page picture on urlscan.io</a>. Nothing from the suspected site is loaded here.</p>{% endif %}
+{% endif %}
+{{ missing(scan) }}
 <h2>Details</h2>
 <dl>
   <dt>Certificate logged</dt><dd>{{ site.logged_at | when }}</dd>

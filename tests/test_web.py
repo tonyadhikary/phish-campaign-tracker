@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 import pytest
 from conftest import WEB_URL
 from fastapi.testclient import TestClient
+from psycopg.types.json import Jsonb
 
 from tracker.ctlog import Shard
 from tracker.db import BatchCounts, Hit, Store
@@ -119,6 +120,73 @@ def test_unknown_page(client, path):
 def test_other_host_names_are_refused(client):
     # Stops a website from reaching this page through a name that points at the laptop.
     assert client.get("/", headers={"Host": "evil.example"}).status_code == 400
+
+
+def save_evidence(admin, kind, status, data):
+    admin.execute(
+        "INSERT INTO evidence (site_id, kind, status, checked_at, data) "
+        "VALUES (1, %s, %s, now(), %s)",
+        (kind, status, Jsonb(data)),
+    )
+
+
+def test_evidence_page(client, add, admin):
+    add()
+    network = {"asn": 64500, "owner": "EXAMPLE, US", "prefix": "192.0.2.0/24", "country": "US"}
+    save_evidence(
+        admin,
+        "dns",
+        "done",
+        {"addresses": ["192.0.2.1"], "networks": [network], "nameservers": ["ns1.evil.test"]},
+    )
+    save_evidence(
+        admin,
+        "registration",
+        "done",
+        {"registered_at": "2026-12-20T10:00:00+00:00", "registrar": "Reg Ltd"},
+    )
+    scan = "01a2c247-0c69-724b-abdc-9d3e49b8c9d8"
+    save_evidence(
+        admin, "urlscan", "done", {"scan_id": scan, "title": BAD, "final_domain": "evil.test"}
+    )
+    html = client.get("/sites/1").text
+    for text in ("192.0.2.1", "EXAMPLE, US", "Reg Ltd", "20 Dec 2026", "evil[.]test"):
+        assert text in html
+    assert f'href="https://urlscan.io/result/{scan}/"' in html
+    assert "<script" not in html and "&lt;script&gt;" in html
+    assert "evil.test" not in html
+
+
+def test_scan_link_needs_a_genuine_number(client, add, admin):
+    add()
+    save_evidence(admin, "urlscan", "done", {"scan_id": '"><a href="https://evil.test'})
+    assert 'href="https://' not in client.get("/sites/1").text
+
+
+def test_missing_evidence_says_why(client, add, admin):
+    add()
+    assert "Not checked yet" in client.get("/sites/1").text
+    save_evidence(admin, "registration", "unavailable", {"reason": "No public lookup"})
+    save_evidence(admin, "dns", "failed", {"reason": "No answer"})
+    html = client.get("/sites/1").text
+    assert "Unavailable. No public lookup" in html
+    assert "Could not be checked. No answer" in html
+
+
+def test_health_shows_the_investigator(client, add, admin):
+    add()
+    assert "Not running" in client.get("/health").text
+    admin.execute("UPDATE investigator_state SET updated_at = now()")
+    assert "Investigating is switched off" in client.get("/health").text
+    save_evidence(admin, "dns", "failed", {})
+    admin.execute(
+        "UPDATE investigator_state SET mode = 'lookups', updated_at = now(), "
+        'services = \'{"urlscan": true, "discord": false}\''
+    )
+    html = client.get("/health").text
+    assert "Running" in html and "1 failed" in html
+    admin.execute("UPDATE investigator_state SET updated_at = now() - interval '5 minutes'")
+    assert "Not running" in client.get("/health").text
 
 
 def test_health_page(client, add):
