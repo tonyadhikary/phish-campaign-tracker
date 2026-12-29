@@ -9,6 +9,7 @@ services:
       POSTGRES_PASSWORD: test
       COLLECTOR_DB_PASSWORD: test
       WEB_DB_PASSWORD: test
+      INVESTIGATOR_DB_PASSWORD: test
     ports: ["127.0.0.1:55432:5432"]
     volumes: ["./db:/docker-entrypoint-initdb.d:ro"]
     tmpfs: [/var/lib/postgresql/data]

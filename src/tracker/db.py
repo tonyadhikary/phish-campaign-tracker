@@ -215,14 +215,21 @@ class Store:
         with self._lock:
             self._conn.execute("VACUUM FULL sites")
 
-    def sites(self, min_score: int, brand: str | None, limit: int, offset: int) -> list[dict]:
+    def sites(
+        self,
+        min_score: int,
+        brand: str | None,
+        limit: int,
+        offset: int,
+        unregistered: bool = False,
+    ) -> list[dict]:
         return self._all(
             """
-            SELECT id, domain, brand, score, reasons, detected_at FROM sites
-            WHERE score >= %s AND (%s::text IS NULL OR brand = %s)
+            SELECT id, domain, brand, total AS score, reasons, standing, detected_at FROM sites
+            WHERE total >= %s AND (%s::text IS NULL OR brand = %s) AND (%s OR standing IS NULL)
             ORDER BY detected_at DESC, id DESC LIMIT %s OFFSET %s
             """,
-            (min_score, brand, brand, limit, offset),
+            (min_score, brand, brand, unregistered, limit, offset),
         )
 
     def site(self, site_id: int) -> dict | None:

@@ -59,6 +59,22 @@ def test_low_scores_are_hidden_by_default(client, add):
     assert "low-paytm" in client.get("/?min_score=0").text
 
 
+def test_unregistered_names_are_hidden_by_default(client, add, admin):
+    add()
+    admin.execute("UPDATE sites SET standing = 'unregistered'")
+    assert "paytm-kyc" not in client.get("/").text
+    assert "Probably not registered" in client.get("/?unregistered=true").text
+    assert "Probably not registered" in client.get("/sites/1").text
+
+
+def test_extra_points_count_towards_the_score(client, add, admin):
+    add(score=60)
+    admin.execute("UPDATE sites SET extra_points = 15, extra_reasons = '[\"Very new\"]'")
+    assert ">75<" in client.get("/?min_score=70").text
+    html = client.get("/sites/1").text
+    assert ">75<" in html and "Very new" in html
+
+
 def test_brand_filter(client, add):
     add("paytm-kyc.top")
     add("sbi-kyc.top", brand="SBI")

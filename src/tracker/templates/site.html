@@ -2,9 +2,10 @@
 {% block title %}Site {{ site.id }}{% endblock %}
 {% block content %}
 <h1><code>{{ site.domain | defang }}</code></h1>
-<p><span class="score {{ 'alert' if site.score >= 70 else 'look' if site.score >= 40 else 'low' }}">{{ site.score }}</span> Suspected imitation of {{ site.brand }}</p>
+<p><span class="score {{ 'alert' if site.total >= 70 else 'look' if site.total >= 40 else 'low' }}">{{ site.total }}</span> Suspected imitation of {{ site.brand }}</p>
+{% if site.standing %}<p class="warning">Probably not registered. The registry gives this address to names nobody owns.</p>{% endif %}
 <h2>Why it was flagged</h2>
-<ul>{% for reason in site.reasons %}<li>{{ reason }}</li>{% endfor %}</ul>
+<ul>{% for reason in site.reasons %}<li>{{ reason }}</li>{% endfor %}{% for reason in site.extra_reasons %}<li>{{ reason }}</li>{% endfor %}</ul>
 <h2>Details</h2>
 <dl>
   <dt>Certificate logged</dt><dd>{{ site.logged_at | when }}</dd>

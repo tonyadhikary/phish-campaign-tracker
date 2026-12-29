@@ -77,9 +77,11 @@ def create_app(store: Store, clock: Callable[[], datetime]) -> FastAPI:
         request: Request,
         min_score: Annotated[int, Query(ge=0, le=100)] = 40,
         brand: str = "",
+        unregistered: bool = False,
         page: Annotated[int, Query(ge=1, le=10_000)] = 1,
     ):
-        rows = store.sites(min_score, brand or None, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)
+        start = (page - 1) * PAGE_SIZE
+        rows = store.sites(min_score, brand or None, PAGE_SIZE + 1, start, unregistered)
         return templates.TemplateResponse(
             request,
             "sites.html",
@@ -89,6 +91,7 @@ def create_app(store: Store, clock: Callable[[], datetime]) -> FastAPI:
                 "brands": brands,
                 "brand": brand,
                 "min_score": min_score,
+                "unregistered": unregistered,
                 "page": page,
             },
         )

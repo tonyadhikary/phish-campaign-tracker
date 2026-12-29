@@ -9,6 +9,15 @@ updates:
   - package-ecosystem: docker
     directories: [/, /docker/db, /docker/frontdoor, /docker/proxy]
     schedule: {interval: weekly}
+    ignore:
+      # A new main version of PostgreSQL cannot open the data saved by the old one.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: docker-compose
     directory: /
     schedule: {interval: weekly}
+    ignore:
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]

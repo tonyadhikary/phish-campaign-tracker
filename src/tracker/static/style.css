@@ -25,3 +25,4 @@ code { overflow-wrap: anywhere; }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1.5rem; }
 dd { margin: 0; }
 .pages { margin-top: 1rem; }
+.tick { display: flex; align-items: center; gap: .5rem; padding-bottom: .4rem; }
