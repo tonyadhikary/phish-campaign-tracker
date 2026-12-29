@@ -33,7 +33,7 @@ def reachable(host, port):
 def through_proxy(url):
     try:
         with httpx.Client(proxy=f"http://{proxy}:3128", trust_env=False, timeout=15) as client:
-            return client.get(url).status_code
+            return client.get(url, headers={"Accept": "application/dns-json, */*"}).status_code
     except httpx.ProxyError as error:
         return str(error)
     except httpx.HTTPError as error:
@@ -45,7 +45,7 @@ for host, port in [("1.1.1.1", 443), ("example.com", 443), ("host.docker.interna
     check(f"direct connection to {host}:{port} is blocked", not reachable(host, port))
 
 log_list = "https://www.gstatic.com/ct/log_list/v3/log_list.json"
-dns = "https://cloudflare-dns.com/dns-query?name=example.com&type=A&ct=application/dns-json"
+dns = "https://cloudflare-dns.com/dns-query?name=example.com&type=A"
 approved, other = (log_list, dns) if collector else (dns, log_list)
 host = approved.split("/")[2]
 refused = ["https://example.com/", "https://host.docker.internal/", "https://1.1.1.1/", other,
