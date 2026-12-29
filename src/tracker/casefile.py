@@ -213,3 +213,64 @@ class CaseFile(Store):
             (family,),
         )
         return row["kind"] if row else None
+
+    # --- blocklists -----------------------------------------------------------
+
+    def due_for_blocklist(
+        self, source: str, now: datetime, detected_after: datetime, limit: int
+    ) -> dict[str, int]:
+        """Sites to check, as domain -> site number. A listed site is not checked again."""
+        rows = self._all(
+            """
+            SELECT s.id, s.domain FROM sites s
+            LEFT JOIN blocklist_checks c ON c.site_id = s.id AND c.source = %s
+            WHERE s.total >= %s AND s.standing IS NULL AND s.detected_at > %s
+              AND c.first_listed_at IS NULL AND (c.site_id IS NULL OR c.next_check_at <= %s)
+            ORDER BY c.next_check_at NULLS FIRST, s.id LIMIT %s
+            """,
+            (source, INVESTIGATE_AT, detected_after, now, limit),
+        )
+        return {r["domain"]: r["id"] for r in rows}
+
+    def save_blocklist(
+        self, source: str, now: datetime, next_check_at: datetime, listed: dict[int, bool]
+    ) -> None:
+        with self._lock, self._conn.transaction():
+            for site_id, is_listed in listed.items():
+                self._conn.execute(
+                    """
+                    INSERT INTO blocklist_checks AS c (site_id, source, first_checked_at,
+                        last_checked_at, next_check_at, first_listed_at)
+                    SELECT id, %s, %s, %s, %s, %s FROM sites WHERE id = %s
+                    ON CONFLICT (site_id, source) DO UPDATE SET
+                        last_checked_at = excluded.last_checked_at,
+                        next_check_at = excluded.next_check_at,
+                        first_listed_at = coalesce(c.first_listed_at, excluded.first_listed_at)
+                    """,
+                    (source, now, now, next_check_at, now if is_listed else None, site_id),
+                )
+            self.record_blocklist_run(source, now, ok=True)
+
+    def save_openphish(self, hosts: dict[str, bool], now: datetime) -> None:
+        with self._lock, self._conn.transaction():
+            for host, mentions in hosts.items():
+                self._conn.execute(
+                    """
+                    INSERT INTO openphish_hosts AS h VALUES (%s, %s, %s)
+                    ON CONFLICT (host) DO UPDATE SET
+                        mentions_brand = h.mentions_brand OR excluded.mentions_brand
+                    """,
+                    (clean(host), now, mentions),
+                )
+            self.record_blocklist_run("openphish", now, ok=True)
+
+    def record_blocklist_run(self, source: str, now: datetime, ok: bool) -> None:
+        self._run(
+            "INSERT INTO blocklist_runs (source, ran_at, ok) VALUES (%s, %s, %s)", (source, now, ok)
+        )
+
+    def last_blocklist_run(self, source: str) -> datetime | None:
+        """The last successful run."""
+        return self._one(
+            "SELECT max(ran_at) AS last FROM blocklist_runs WHERE source = %s AND ok", (source,)
+        )["last"]

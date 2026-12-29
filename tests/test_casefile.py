@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 import psycopg
 import pytest
-from conftest import INVESTIGATOR_URL, add_site
+from conftest import INVESTIGATOR_URL, add_site, eventually
 
 from tracker.casefile import CaseFile
 
@@ -90,7 +90,7 @@ def test_outside_text_is_cleaned_before_saving(admin, casefile):
 
 def test_only_one_investigator(casefile):
     other = CaseFile(INVESTIGATOR_URL)
-    assert casefile.claim_investigator()
+    assert eventually(casefile.claim_investigator)
     assert not other.claim_investigator()
     other.close()
 

@@ -13,9 +13,10 @@ from pathlib import Path
 
 from tracker import registration, urlscan
 from tracker.alerts import Alerter
+from tracker.blocklists import Blocklists
 from tracker.casefile import ALERT_AT, KINDS, CaseFile, Job
 from tracker.collector import DatabaseLost
-from tracker.config import InvestigatorSettings, investigator_settings, load_scoring
+from tracker.config import InvestigatorSettings, investigator_settings, load_brands, load_scoring
 from tracker.dns import Resolver
 from tracker.domains import parse_name
 from tracker.fetch import Fetcher, FetchFailed, RateLimited
@@ -67,6 +68,9 @@ class Investigator:
         }
         webhook = settings.webhook_url if settings.mode == "full" else None
         self._alerter = Alerter(fetcher, webhook, clock, monotonic)
+        self._blocklists = Blocklists(
+            fetcher, settings.safe_browsing_key, load_brands(config / "brands.yaml"), clock
+        )
         self._can_scan = settings.mode == "full" and bool(settings.urlscan_key)
 
     # --- connection -------------------------------------------------------
@@ -184,7 +188,8 @@ class Investigator:
                 "safe_browsing": bool(s.safe_browsing_key),
                 "discord": bool(s.webhook_url),
             }
-            self._case.report(s.mode, self._alerter.problem, services)
+            problems = ". ".join(filter(None, (self._alerter.problem, self._blocklists.problem)))
+            self._case.report(s.mode, problems, services)
             self._reported = now
 
     def tick(self) -> float:
@@ -199,6 +204,7 @@ class Investigator:
             self._case.enqueue()
             busy = self._investigate()
             self._alerter.tick(self._case)
+            self._blocklists.tick(self._case)
             return BUSY_SECONDS if busy else IDLE_SECONDS
         except DatabaseLost as error:
             log.warning("database connection lost, reconnecting: %s", error)

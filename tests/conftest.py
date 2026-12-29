@@ -1,5 +1,6 @@
 import json
 import os
+import time
 
 import httpx
 import psycopg
@@ -15,6 +16,14 @@ ADMIN_URL = f"postgresql://postgres:test@{HOST}/tracker"
 COLLECTOR_URL = f"postgresql://tracker_collector:test@{HOST}/tracker"
 INVESTIGATOR_URL = f"postgresql://tracker_investigator:test@{HOST}/tracker"
 WEB_URL = f"postgresql://tracker_web:test@{HOST}/tracker"
+
+
+def eventually(check, seconds=5):
+    """The database frees a closed connection's claim a moment later, not at once."""
+    end = time.monotonic() + seconds
+    while not (result := check()) and time.monotonic() < end:
+        time.sleep(0.05)
+    return result
 
 
 def add_site(conn, domain="paytm-kyc.top", score=80, brand="Paytm", detected_at=None, logged=None):

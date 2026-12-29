@@ -163,6 +163,18 @@ def test_scan_link_needs_a_genuine_number(client, add, admin):
     assert 'href="https://' not in client.get("/sites/1").text
 
 
+def test_blocklist_times(client, add, admin):
+    add()
+    assert "Not checked against Google Safe Browsing yet" in client.get("/sites/1").text
+    admin.execute("INSERT INTO blocklist_checks VALUES (1, 'google', now(), now(), now(), NULL)")
+    html = client.get("/sites/1").text
+    assert "Not listed when last checked" in html
+    admin.execute("UPDATE blocklist_checks SET first_listed_at = '2026-12-29T10:00:00Z'")
+    html = client.get("/sites/1").text
+    assert "first seen listed on 29 Dec 2026, 15:30 IST" in html
+    assert "Advisory provided by Google" in html
+
+
 def test_missing_evidence_says_why(client, add, admin):
     add()
     assert "Not checked yet" in client.get("/sites/1").text

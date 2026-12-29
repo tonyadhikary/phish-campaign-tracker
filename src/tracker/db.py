@@ -241,6 +241,15 @@ class Store:
         )
         return {r["kind"]: r for r in rows}
 
+    def blocklist(self, site_id: int) -> dict | None:
+        return self._one(
+            """
+            SELECT last_checked_at, first_listed_at FROM blocklist_checks
+            WHERE site_id = %s AND source = 'google'
+            """,
+            (site_id,),
+        )
+
     def investigation(self) -> dict:
         """The investigator's state and how much work is in each condition."""
         counts = self._one(

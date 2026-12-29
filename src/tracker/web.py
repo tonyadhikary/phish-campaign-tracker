@@ -132,7 +132,13 @@ def create_app(store: Store, clock: Callable[[], datetime]) -> FastAPI:
         if row is None:
             return PlainTextResponse("No such site.", 404)
         return templates.TemplateResponse(
-            request, "site.html", {"site": row, "evidence": store.evidence(site_id)}
+            request,
+            "site.html",
+            {
+                "site": row,
+                "evidence": store.evidence(site_id),
+                "blocklist": store.blocklist(site_id),
+            },
         )
 
     @app.get("/health", response_class=HTMLResponse)

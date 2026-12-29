@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 import psycopg
 import pytest
-from conftest import COLLECTOR_URL, WEB_URL
+from conftest import COLLECTOR_URL, WEB_URL, eventually
 
 from tracker.ctlog import Shard
 from tracker.db import BatchCounts, Hit, Store
@@ -72,10 +72,10 @@ def test_closing_a_finished_log_leaves_no_gap(store, admin):
 
 def test_second_collector_is_refused(store):
     other = Store(COLLECTOR_URL)
-    assert store.claim_collector() is True
+    assert eventually(store.claim_collector)
     assert other.claim_collector() is False
     store.close()
-    assert other.claim_collector() is True
+    assert eventually(other.claim_collector)
     other.close()
 
 

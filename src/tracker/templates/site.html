@@ -46,6 +46,11 @@
 {% if link %}<p><a href="{{ link }}" rel="noreferrer noopener" target="_blank">See the scan and page picture on urlscan.io</a>. Nothing from the suspected site is loaded here.</p>{% endif %}
 {% endif %}
 {{ missing(scan) }}
+<h2>Google Safe Browsing</h2>
+{% if not blocklist %}<p class="note">Not checked against Google Safe Browsing yet.</p>
+{% elif blocklist.first_listed_at %}<p>This site may be unsafe. It was first seen listed on {{ blocklist.first_listed_at | when }}. <a href="https://developers.google.com/safe-browsing/v4/advisory" rel="noreferrer noopener" target="_blank">Advisory provided by Google</a></p>
+{% else %}<p>Not listed when last checked, {{ blocklist.last_checked_at | when }}.</p>{% endif %}
+<p class="note">Google works to provide accurate and up-to-date information about unsafe web resources, but cannot guarantee that it is complete and error-free. Some risky sites may not be listed, and some safe sites may be listed in error.</p>
 <h2>Details</h2>
 <dl>
   <dt>Certificate logged</dt><dd>{{ site.logged_at | when }}</dd>

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from conftest import INVESTIGATOR_URL, add_site, json_reply
+from conftest import INVESTIGATOR_URL, add_site, eventually, json_reply
 
 from tracker.casefile import CaseFile
 from tracker.config import investigator_settings
@@ -33,6 +33,7 @@ def clock():
 @pytest.fixture
 def make(admin, web, clock):
     made = []
+    web.on("raw.githubusercontent.com", lambda r: httpx.Response(200, stream=httpx.ByteStream(b"")))
 
     def _make(mode="lookups", **env):
         env = {"DATABASE_URL": INVESTIGATOR_URL, "INVESTIGATE": mode} | env
@@ -44,7 +45,7 @@ def make(admin, web, clock):
             clock,
             clock.monotonic,
         )
-        assert i.connect()
+        assert eventually(i.connect)
         made.append(i)
         return i
 
