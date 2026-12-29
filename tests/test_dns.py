@@ -1,3 +1,4 @@
+import httpx
 import pytest
 from conftest import json_reply
 
@@ -129,3 +130,16 @@ def test_strange_replies_are_failures(web, bad):
     web.on(DNS, lambda request: json_reply(bad))
     with pytest.raises(FetchFailed):
         Resolver(web.fetcher()).look_up(parse_name("a.com"))
+
+
+def test_addresses_are_kept_when_the_owner_is_unavailable(web):
+    def answer(request):
+        if request.url.params["type"] == "TXT":
+            return httpx.Response(500)
+        if request.url.params["type"] == "A":
+            return {"Status": 0, "Answer": [{"type": 1, "data": "8.8.8.8"}]}
+        return {"Status": 0}
+
+    web.on("cloudflare-dns.com", answer)
+    result = Resolver(web.fetcher()).look_up(parse_name("paytm-kyc.workers.dev"))
+    assert (result.addresses, result.networks) == (("8.8.8.8",), ())

@@ -3,7 +3,7 @@
 import logging
 import re
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from tracker.casefile import CaseFile
 from tracker.domains import defang
@@ -65,6 +65,7 @@ class Alerter:
         self._checked: datetime | None = None
         self._quiet: set[str] = set()
         self._news: list[tuple[str, str]] = []
+        self._started = clock()
         self.problem = ""
 
     def tick(self, case: CaseFile) -> None:
@@ -80,7 +81,11 @@ class Alerter:
         elif self._news:
             self._source(case, now)
         elif case.alerts_since(now - timedelta(hours=1)) < MAX_PER_HOUR:
-            site = case.next_alert(now - MAX_WAIT_FOR_EVIDENCE)
+            # Sites found while the investigator was not running get the same time for evidence.
+            waited_since = now - MAX_WAIT_FOR_EVIDENCE
+            if waited_since < self._started:
+                waited_since = datetime.min.replace(tzinfo=UTC)
+            site = case.next_alert(waited_since)
             if site and self._send(site_message(site, case.evidence(site["id"]))):
                 case.record_alert("site", now, site_id=site["id"])
 

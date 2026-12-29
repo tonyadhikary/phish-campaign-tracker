@@ -102,7 +102,17 @@ def test_similar_ending_is_not_a_match(admin, casefile, lists, web, clock):
     assert checks(admin)[0][2] is None
 
 
-@pytest.mark.parametrize("reply", [httpx.Response(503), json_reply([]), json_reply({"threats": 5})])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        httpx.Response(503),
+        json_reply([]),
+        json_reply({"threats": 5}),
+        json_reply({}),
+        json_reply({"cacheDuration": "1e400s"}),
+        json_reply({"cacheDuration": "99999999999999s"}),
+    ],
+)
 def test_failed_check_is_recorded_and_changes_no_site(admin, casefile, lists, web, clock, reply):
     add_site(admin)
     web.on(GOOGLE, lambda r: reply)
@@ -120,6 +130,34 @@ def test_refused_key_is_reported(admin, casefile, lists, web, clock):
     assert "Safe Browsing" in lists.problem and KEY not in lists.problem
 
 
+def test_key_is_tried_again_later(admin, casefile, lists, web, clock):
+    add_site(admin)
+    bad = {"error": {"details": [{"reason": "API_KEY_INVALID"}]}}
+    web.on(GOOGLE, lambda r: json_reply(bad, 400))
+    run(lists, casefile, clock)
+    assert "Safe Browsing" in lists.problem
+    assert len(web.to(GOOGLE)) == 1
+    web.on(GOOGLE, lambda r: {"cacheDuration": "300s"})
+    clock.now += timedelta(hours=6)
+    run(lists, casefile, clock, 1)
+    assert lists.problem == "" and len(checks(admin)) == 1
+
+
+def test_one_name_google_cannot_read_does_not_stop_the_rest(admin, casefile, lists, web, clock):
+    for i in range(20):
+        add_site(admin, f"site{i}.com")
+
+    def answer(request):
+        if "site7.com" in request.url.params.get_list("urls"):
+            return json_reply({"error": {"status": "INVALID_ARGUMENT"}}, 400)
+        return {"cacheDuration": "300s"}
+
+    web.on(GOOGLE, answer)
+    run(lists, casefile, clock, 40)
+    assert len(checks(admin)) == 19
+    assert lists.problem == ""
+
+
 def test_no_key_means_no_requests(admin, casefile, web, clock):
     add_site(admin)
     web.on(FEED, lambda r: httpx.Response(200, stream=httpx.ByteStream(b"")))
@@ -135,6 +173,7 @@ http://[broken
 not a link
 https://192.0.2.1/x
 """
+    assert read_openphish(b"https://www.a.example/", BRANDS) == {"a.example": False}
     assert read_openphish(feed, BRANDS) == {
         "sbi-kyc.example": True,
         "files.example": True,

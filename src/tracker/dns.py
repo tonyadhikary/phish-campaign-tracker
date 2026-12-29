@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from urllib.parse import urlencode
 
 from tracker.domains import DomainName, shared_platform
-from tracker.fetch import Fetcher, FetchFailed
+from tracker.fetch import Fetcher, FetchFailed, RateLimited
 
 SERVICE = "https://cloudflare-dns.com/dns-query"
 TYPES = {"A": 1, "NS": 2, "CNAME": 5, "TXT": 16, "AAAA": 28}
@@ -104,7 +104,12 @@ class Resolver:
         networks: dict[str, Network] = {}
         public = [a for a in map(ipaddress.ip_address, addresses) if a.is_global]
         for address in public[:MAX_OWNER_LOOKUPS]:
-            network = self._network(address)
+            try:
+                network = self._network(address)
+            except RateLimited:
+                raise
+            except FetchFailed:
+                continue  # the address is still worth keeping
             if network:
                 networks[network.prefix] = network
         return tuple(networks.values())

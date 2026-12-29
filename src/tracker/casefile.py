@@ -1,5 +1,6 @@
 """The investigator's storage: work still to do, evidence, alerts and blocklist times."""
 
+import math
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -17,6 +18,8 @@ RETRY_AFTER = (
     timedelta(hours=2),
     timedelta(hours=12),
 )
+THEN_EVERY = timedelta(days=1)
+MAX_TRIES = 30
 MAX_TEXT = 300
 ALERT_AT = 70
 _UNSENT = f"""
@@ -42,6 +45,8 @@ def clean(value):
     """Outside text loses control characters and anything past a sensible length."""
     if isinstance(value, str):
         return "".join(c for c in value if c.isprintable())[:MAX_TEXT]
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
     if isinstance(value, dict):
         return {k: clean(v) for k, v in value.items()}
     if isinstance(value, list | tuple):
@@ -81,8 +86,9 @@ class CaseFile(Store):
             FROM evidence e JOIN sites s ON s.id = e.site_id
             WHERE e.next_try_at <= %s AND NOT e.kind = ANY(%s)
               AND (e.kind <> 'urlscan' OR NOT EXISTS (
-                  SELECT FROM evidence o
-                  WHERE o.site_id = e.site_id AND o.kind <> 'urlscan' AND o.status = 'pending'))
+                  SELECT FROM evidence o WHERE o.site_id = e.site_id AND (
+                      o.kind = 'dns' AND o.status IN ('pending', 'failed')
+                      OR o.kind = 'registration' AND o.status = 'pending')))
             ORDER BY s.total DESC, s.detected_at DESC, s.id, e.kind LIMIT 1
             """,
             (now, list(skip)),
@@ -100,13 +106,15 @@ class CaseFile(Store):
         )
 
     def retry(self, job: Job, now: datetime, reason: str) -> None:
-        """Try again later. When that keeps failing, an earlier result is kept."""
+        """Try again later, in the end once a day. An earlier result is kept."""
         tries = job.attempts + 1
-        again = now + RETRY_AFTER[job.attempts] if job.attempts < len(RETRY_AFTER) else None
+        soon = job.attempts < len(RETRY_AFTER)
+        wait = RETRY_AFTER[job.attempts] if soon else THEN_EVERY
+        again = now + wait if tries < MAX_TRIES else None
         status, data = job.status, job.data
         if job.status in ("pending", "waiting"):
             data = data | {"reason": reason}
-            status = job.status if again else "failed"
+            status = job.status if soon else "failed"
         self._run(
             """
             UPDATE evidence SET status = %s, data = %s, attempts = %s, next_try_at = %s
@@ -116,11 +124,11 @@ class CaseFile(Store):
         )
 
     def reopen_scan(self, site_id: int) -> None:
-        """A name that looked unregistered now belongs to someone."""
+        """The name did not lead anywhere before, and now it does."""
         self._run(
             """
             UPDATE evidence SET status = 'pending', next_try_at = now(), attempts = 0, data = '{}'
-            WHERE site_id = %s AND kind = 'urlscan'
+            WHERE site_id = %s AND kind = 'urlscan' AND status NOT IN ('done', 'waiting')
             """,
             (site_id,),
         )
@@ -129,8 +137,10 @@ class CaseFile(Store):
         """Sending has been switched on since these sites were looked at."""
         self._run(
             """
-            UPDATE evidence SET status = 'pending', next_try_at = now(), attempts = 0, data = '{}'
-            WHERE kind = 'urlscan' AND data ? 'unsent'
+            UPDATE evidence e
+            SET status = 'pending', next_try_at = now(), attempts = 0, data = '{}'
+            FROM sites s WHERE s.id = e.site_id AND s.detected_at > now() - interval '30 days'
+              AND e.kind = 'urlscan' AND e.data ? 'unsent'
             """
         )
 
@@ -184,7 +194,10 @@ class CaseFile(Store):
         """The oldest unsent site whose evidence is ready, or that has waited long enough."""
         return self._one(
             f"""
-            SELECT s.* {_UNSENT} AND (
+            SELECT s.* {_UNSENT}
+            AND EXISTS (SELECT FROM evidence d WHERE d.site_id = s.id AND d.kind = 'dns'
+                AND d.status IN ('done', 'none'))
+            AND (
                 s.detected_at < %s
                 OR (SELECT count(*) FROM evidence e WHERE e.site_id = s.id
                     AND e.status NOT IN ('pending', 'waiting')) = %s)
@@ -217,7 +230,12 @@ class CaseFile(Store):
     # --- blocklists -----------------------------------------------------------
 
     def due_for_blocklist(
-        self, source: str, now: datetime, detected_after: datetime, limit: int
+        self,
+        source: str,
+        now: datetime,
+        detected_after: datetime,
+        limit: int,
+        skip: Collection[int] = (),
     ) -> dict[str, int]:
         """Sites to check, as domain -> site number. A listed site is not checked again."""
         rows = self._all(
@@ -225,10 +243,11 @@ class CaseFile(Store):
             SELECT s.id, s.domain FROM sites s
             LEFT JOIN blocklist_checks c ON c.site_id = s.id AND c.source = %s
             WHERE s.total >= %s AND s.standing IS NULL AND s.detected_at > %s
+              AND NOT s.id = ANY(%s::bigint[])
               AND c.first_listed_at IS NULL AND (c.site_id IS NULL OR c.next_check_at <= %s)
             ORDER BY c.next_check_at NULLS FIRST, s.id LIMIT %s
             """,
-            (source, INVESTIGATE_AT, detected_after, now, limit),
+            (source, INVESTIGATE_AT, detected_after, list(skip), now, limit),
         )
         return {r["domain"]: r["id"] for r in rows}
 

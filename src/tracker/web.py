@@ -138,6 +138,7 @@ def create_app(store: Store, clock: Callable[[], datetime]) -> FastAPI:
                 "site": row,
                 "evidence": store.evidence(site_id),
                 "blocklist": store.blocklist(site_id),
+                "google_key": store.investigation()["services"].get("safe_browsing"),
             },
         )
 

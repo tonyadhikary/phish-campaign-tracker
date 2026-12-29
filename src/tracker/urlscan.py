@@ -4,7 +4,7 @@ import uuid
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
-from tracker.fetch import BadBody, Fetcher, FetchFailed
+from tracker.fetch import BadBody, Fetcher, FetchFailed, KeyRefused, Reply
 
 API = "https://urlscan.io/api/v1"
 RECENT = "now-30d"
@@ -31,6 +31,18 @@ def _headers(key: str | None) -> dict[str, str]:
     return {"API-Key": key} if key else {}
 
 
+def _send(
+    fetcher: Fetcher, method: str, url: str, key: str | None, accept: tuple[int, ...], json=None
+) -> Reply:
+    also = (400, 401, 403) if key else ()
+    reply = fetcher.send(method, url, headers=_headers(key), json=json, accept=accept + also)
+    if reply.status in (401, 403) or (reply.status == 400 and b"api key" in reply.body.lower()):
+        raise KeyRefused
+    if reply.status not in accept:
+        raise FetchFailed(f"{reply.host}: status {reply.status}")
+    return reply
+
+
 def _scan(item: dict, scan_id: str) -> Scan:
     page, task = item.get("page") or {}, item.get("task") or {}
 
@@ -55,7 +67,7 @@ def search(fetcher: Fetcher, domain: str, key: str | None) -> Scan | None:
     """Return the newest public scan from the last 30 days."""
     query = f'(task.domain:"{domain}" OR page.domain:"{domain}") AND date:>{RECENT}'
     url = f"{API}/search/?{urlencode({'q': query, 'size': 1})}"
-    data = fetcher.send("GET", url, headers=_headers(key)).json()
+    data = _send(fetcher, "GET", url, key, (200,)).json()
     try:
         results = data["results"]
         return _scan(results[0], results[0]["_id"]) if results else None
@@ -66,9 +78,7 @@ def search(fetcher: Fetcher, domain: str, key: str | None) -> Scan | None:
 def submit(fetcher: Fetcher, domain: str, key: str) -> str:
     """Ask for a new public scan. Only the bare name is sent."""
     body = {"url": f"https://{domain}", "visibility": "public"}
-    reply = fetcher.send(
-        "POST", f"{API}/scan/", headers=_headers(key), json=body, accept=(200, 400)
-    )
+    reply = _send(fetcher, "POST", f"{API}/scan/", key, (200, 400), body)
     data = reply.json()
     try:
         if reply.status == 400:
@@ -81,9 +91,7 @@ def submit(fetcher: Fetcher, domain: str, key: str) -> str:
 def collect(fetcher: Fetcher, scan_id: str, domain: str, key: str | None) -> Scan | None:
     """Return a finished scan, or None while urlscan is still working on it."""
     try:
-        reply = fetcher.send(
-            "GET", f"{API}/result/{scan_id}/", headers=_headers(key), accept=(200, 404)
-        )
+        reply = _send(fetcher, "GET", f"{API}/result/{scan_id}/", key, (200, 404))
     except BadBody:
         # Some results are very large. The search summary holds enough.
         return search(fetcher, domain, key)

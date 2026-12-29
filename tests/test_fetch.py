@@ -174,3 +174,10 @@ def test_posting_is_not_repeated_after_a_lost_reply():
     with pytest.raises(FetchFailed):
         server.fetcher().send("POST", URL, json={})
     assert server.calls == 1
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_strange_pause_becomes_a_normal_one(value):
+    from tracker.fetch import _pause
+
+    assert 1 <= _pause(httpx.Response(429, headers={"Retry-After": value})) <= 86_400

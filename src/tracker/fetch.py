@@ -1,6 +1,7 @@
 """Outbound requests with size limits and polite retries."""
 
 import json as jsonlib
+import math
 import threading
 import time
 import zlib
@@ -22,6 +23,10 @@ class FetchFailed(Exception):
 
 class BadBody(FetchFailed):
     """The server answered, but the content itself is unusable."""
+
+
+class KeyRefused(Exception):
+    """The service does not accept our key. No single site is at fault."""
 
 
 class RateLimited(FetchFailed):
@@ -60,9 +65,11 @@ def _retry_after(response: httpx.Response) -> float | None:
 def _pause(response: httpx.Response) -> float:
     for name in ("X-Rate-Limit-Reset-After", "Retry-After"):
         try:
-            return min(max(float(response.headers.get(name, "")), 1), 86_400)
+            wait = float(response.headers.get(name, ""))
         except ValueError:
             continue
+        if math.isfinite(wait):
+            return min(max(wait, 1), 86_400)
     return MAX_WAIT
 
 

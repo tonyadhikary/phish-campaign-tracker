@@ -165,6 +165,8 @@ def test_scan_link_needs_a_genuine_number(client, add, admin):
 
 def test_blocklist_times(client, add, admin):
     add()
+    assert "Unavailable. No Google Safe Browsing key is set" in client.get("/sites/1").text
+    admin.execute("""UPDATE investigator_state SET services = '{"safe_browsing": true}'""")
     assert "Not checked against Google Safe Browsing yet" in client.get("/sites/1").text
     admin.execute("INSERT INTO blocklist_checks VALUES (1, 'google', now(), now(), now(), NULL)")
     html = client.get("/sites/1").text

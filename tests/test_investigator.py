@@ -66,6 +66,11 @@ def wildcard(request):
     return {"Status": 0}
 
 
+def has_address(request):
+    kind = {"A": (1, "10.0.0.9"), "NS": (2, "ns.example.")}.get(request.url.params["type"])
+    return {"Status": 0, "Answer": [{"type": kind[0], "data": kind[1]}] if kind else []}
+
+
 def test_off_does_nothing(admin, web, make):
     add_site(admin)
     make("off").tick()
@@ -214,7 +219,7 @@ class UrlScan:
     def __init__(self, web, unfinished=1):
         self.unfinished = unfinished
         self.submitted = 0
-        web.on("urlscan.io", self).on(DNS, lambda r: {"Status": 3})
+        web.on("urlscan.io", self).on(DNS, has_address)
 
     def __call__(self, request):
         if request.method == "POST":
@@ -299,7 +304,7 @@ def test_site_registered_later_is_then_scanned(admin, web, make, clock):
     for _ in range(5):
         investigator.tick()
     clock.now += timedelta(days=1)
-    web.on(DNS, lambda r: {"Status": 0, "Answer": [{"type": 2, "data": "ns.example."}]})
+    web.on(DNS, has_address)
     for _ in range(5):
         investigator.tick()
     assert urlscan.submitted == 1
@@ -316,6 +321,79 @@ def test_adding_a_key_later_sends_what_was_waiting(admin, web, make):
     for _ in range(5):
         second.tick()
     assert urlscan.submitted == 1
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [(401, {}), (403, {}), (400, {"message": "API key is invalid"})],
+)
+def test_refused_urlscan_key_loses_no_site(admin, web, make, clock, refusal):
+    add_site(admin, "paytm-kyc.ph", 90)
+    urlscan = UrlScan(web)
+    status, body = refusal
+    web.on("urlscan.io", lambda r: json_reply(body, status))
+    investigator = make("full", **KEY)
+    for _ in range(10):
+        investigator.tick()
+    assert len(web.to("urlscan.io")) == 1  # paused, not repeated
+    clock.now += timedelta(minutes=1)
+    investigator.tick()
+    message = "SELECT message FROM investigator_state"
+    assert "urlscan refused the key" in admin.execute(message).fetchone()[0]
+    assert row(admin, "urlscan")[0] == "pending"
+    web.on("urlscan.io", urlscan)
+    clock.now += timedelta(hours=1)
+    investigator.tick()
+    assert urlscan.submitted == 1
+    clock.now += timedelta(minutes=1)
+    investigator.tick()
+    assert admin.execute(message).fetchone()[0] == ""
+
+
+def test_site_without_an_address_is_scanned_once_it_has_one(admin, web, make, clock):
+    add_site(admin, "paytm-kyc.ph", 90)
+    urlscan = UrlScan(web)
+    investigator = make("full", **KEY)
+    web.on(DNS, lambda r: {"Status": 3})
+    for _ in range(5):
+        investigator.tick()
+    assert urlscan.submitted == 0
+    assert "no address" in row(admin, "urlscan")[2]["reason"]
+    web.on(DNS, has_address)
+    clock.now += timedelta(hours=6)
+    for _ in range(5):
+        investigator.tick()
+    assert urlscan.submitted == 1
+
+
+def test_nothing_is_sent_while_dns_is_unknown(admin, web, make):
+    add_site(admin, "paytm-kyc.ph", 90)
+    urlscan = UrlScan(web)
+    web.on(DNS, lambda r: httpx.ConnectError("offline"))
+    web.on("discord.com", lambda r: {"id": "1"})
+    investigator = make("full", DISCORD_WEBHOOK_URL="https://discord.com/api/webhooks/1/x", **KEY)
+    admin.execute("UPDATE sites SET detected_at = now() - interval '3 hours'")
+    for _ in range(5):
+        investigator.tick()
+    admin.execute("UPDATE evidence SET status = 'failed' WHERE kind = 'dns'")
+    for _ in range(5):
+        investigator.tick()
+    assert urlscan.submitted == 0
+    assert len(web.to("discord.com")) == 1  # only the opening summary
+
+
+def test_name_missing_from_the_registry_is_checked_again(admin, web, make, clock):
+    add_site(admin, "sbi.paytm-shop.com", 55, logged=datetime(2026, 12, 28, tzinfo=UTC))
+    web.on(DNS, lambda r: {"Status": 3})
+    web.on("rdap.verisign.com", lambda r: json_reply({}, 404))
+    investigator = make()
+    for _ in range(3):
+        investigator.tick()
+    web.on("rdap.verisign.com", registered("2026-12-27T00:00:00Z"))
+    clock.now += timedelta(hours=6)
+    for _ in range(3):
+        investigator.tick()
+    assert admin.execute("SELECT total FROM sites").fetchone() == (70,)
 
 
 def test_alerts_are_sent_only_in_full_mode(admin, web, make):

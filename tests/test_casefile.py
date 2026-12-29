@@ -40,7 +40,7 @@ def test_page_evidence_waits_for_the_other_lookups(admin, casefile):
     assert casefile.next_job(NOW) is None
 
 
-def test_retries_then_gives_up(admin, casefile):
+def test_retries_then_tries_once_a_day(admin, casefile):
     add_site(admin)
     casefile.enqueue()
     now, waits = NOW, []
@@ -53,8 +53,8 @@ def test_retries_then_gives_up(admin, casefile):
         if row[1]:
             waits.append(row[1] - now)
             now = row[1]
-    assert [w.total_seconds() / 60 for w in waits] == [5, 30, 120, 720]
-    assert row == ("failed", None, "offline")
+    assert [w.total_seconds() / 60 for w in waits] == [5, 30, 120, 720, 1440]
+    assert (row[0], row[2]) == ("failed", "offline")
 
 
 def test_a_failed_recheck_keeps_the_earlier_result(admin, casefile):
@@ -67,7 +67,7 @@ def test_a_failed_recheck_keeps_the_earlier_result(admin, casefile):
     row = admin.execute(
         "SELECT status, next_try_at, data FROM evidence WHERE kind = 'dns'"
     ).fetchone()
-    assert row == ("done", None, {"a": 1})
+    assert row == ("done", NOW + timedelta(days=1), {"a": 1})
 
 
 def test_work_survives_a_restart(admin, casefile):

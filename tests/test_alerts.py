@@ -133,7 +133,10 @@ def test_one_alert_per_site_even_after_a_restart(admin, casefile, started, chann
 
 
 def test_waits_for_evidence_but_not_for_ever(admin, casefile, started, channel, clock):
-    add_site(admin, detected_at=clock.now)
+    site = add_site(admin, detected_at=clock.now)
+    admin.execute(
+        "INSERT INTO evidence (site_id, kind, status) VALUES (%s, 'dns', 'done')", (site,)
+    )
     started.tick(casefile)
     clock.forward(minutes=29)
     started.tick(casefile)
@@ -249,3 +252,16 @@ def test_waking_from_sleep_is_not_reported(admin, store, casefile, started, chan
         collector(store, admin, clock.now)
         watch(started, casefile, clock, 1)
     assert len(channel.messages) == 1
+
+
+def test_restart_does_not_rush_older_sites(admin, casefile, started, channel, web, clock):
+    site = add_site(admin, detected_at=clock.now - timedelta(hours=3))
+    admin.execute(
+        "INSERT INTO evidence (site_id, kind, status) VALUES (%s, 'dns', 'done')", (site,)
+    )
+    later = Alerter(web.fetcher(), HOOK, clock, clock.monotonic)
+    later.tick(casefile)
+    assert len(channel.messages) == 1
+    clock.forward(minutes=31)
+    later.tick(casefile)
+    assert len(channel.messages) == 2

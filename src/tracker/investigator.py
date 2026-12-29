@@ -19,7 +19,7 @@ from tracker.collector import DatabaseLost
 from tracker.config import InvestigatorSettings, investigator_settings, load_brands, load_scoring
 from tracker.dns import Resolver
 from tracker.domains import parse_name
-from tracker.fetch import Fetcher, FetchFailed, RateLimited
+from tracker.fetch import Fetcher, FetchFailed, KeyRefused, RateLimited
 from tracker.registration import load_registries
 
 log = logging.getLogger("investigator")
@@ -31,6 +31,7 @@ REPORT_EVERY = 30
 NEW_DOMAIN = timedelta(days=30)
 FIRST_COLLECT = timedelta(seconds=15)
 NEXT_COLLECT = timedelta(seconds=30)
+KEY_AGAIN = timedelta(hours=1)
 GIVE_UP_COLLECTING = timedelta(minutes=10)
 CHECK_AGAIN = {
     "unregistered": (timedelta(days=1), timedelta(days=7)),
@@ -56,7 +57,8 @@ class Investigator:
         self._clock = clock
         self._monotonic = monotonic
         self._case: CaseFile | None = None
-        self._paused: dict[str, float] = {}
+        self._paused: dict[str, datetime] = {}
+        self._key_problem = ""
         self._reported: float | None = None
         self._resolver = Resolver(fetcher, monotonic)
         self._registries = load_registries(config / "registries.yaml")
@@ -98,9 +100,9 @@ class Investigator:
         waits = CHECK_AGAIN.get("unregistered" if result.wildcard else result.status, ())
         again = self._clock() + waits[checks] if checks < len(waits) else None
         data = asdict(result) | {"checks": checks + 1}
-        self._case.set_standing(job.site_id, "unregistered" if result.wildcard else None)
-        if job.standing and not result.wildcard:
+        if (job.standing and not result.wildcard) or (job.status == "none" and result.addresses):
             self._case.reopen_scan(job.site_id)
+        self._case.set_standing(job.site_id, "unregistered" if result.wildcard else None)
         self._case.save(job, result.status, data, again)
 
     def _registration(self, job: Job) -> None:
@@ -115,7 +117,10 @@ class Investigator:
             points = self._new_domain_points
             reasons = [f"Registered {days} day{'' if days == 1 else 's'} before its certificate"]
         self._case.set_extra(job.site_id, points, reasons)
-        self._case.save(job, found.status, found.as_data())
+        checks = job.data.get("checks", 0)
+        waits = CHECK_AGAIN["none"] if found.status == "none" else ()
+        again = self._clock() + waits[checks] if checks < len(waits) else None
+        self._case.save(job, found.status, found.as_data() | {"checks": checks + 1}, again)
 
     def _urlscan(self, job: Job) -> None:
         key, now = self._settings.urlscan_key, self._clock()
@@ -136,6 +141,9 @@ class Investigator:
             why = "sending new scans is switched off" if key else "no urlscan key is set"
             reason = f"No public scan in the last 30 days, and {why}"
             self._case.save(job, "unavailable", {"reason": reason, "unsent": True})
+        elif self._case.evidence(job.site_id)["dns"]["status"] == "none":
+            reason = "No public scan in the last 30 days, and the name has no address to scan"
+            self._case.save(job, "none", {"reason": reason})
         else:
             try:
                 scan_id = urlscan.submit(self._fetcher, job.domain, key)
@@ -158,20 +166,26 @@ class Investigator:
 
     def _investigate(self) -> bool:
         """Do one lookup. Returns False when there is nothing to do."""
-        now = self._monotonic()
+        now = self._clock()
         waiting = {kind for kind, until in self._paused.items() if now < until}
-        job = self._case.next_job(self._clock(), waiting | (set(KINDS) - set(self._handlers)))
+        job = self._case.next_job(now, waiting | (set(KINDS) - set(self._handlers)))
         if job is None:
             return False
         try:
             self._handlers[job.kind](job)
+            if job.kind == "urlscan":
+                self._key_problem = ""
+        except KeyRefused:
+            self._key_problem = "urlscan refused the key, so page evidence waits until it is fixed"
+            log.error(self._key_problem)
+            self._paused[job.kind] = now + KEY_AGAIN
         except RateLimited as error:
             log.info("%s lookups pause for %d seconds: %s", job.kind, error.wait, error)
-            self._paused[job.kind] = now + error.wait
+            self._paused[job.kind] = now + timedelta(seconds=error.wait)
         except FetchFailed as error:
             log.warning("%s for site %d: %s", job.kind, job.site_id, error)
             self._case.retry(job, self._clock(), str(error))
-        except (KeyError, TypeError, ValueError, AttributeError, IndexError) as error:
+        except (ArithmeticError, AttributeError, LookupError, TypeError, ValueError) as error:
             # A service changed its reply. The site is tried again, and the rest carry on.
             log.warning("%s for site %d: %s", job.kind, job.site_id, type(error).__name__)
             self._case.retry(job, self._clock(), "The service sent an unexpected reply")
@@ -188,7 +202,8 @@ class Investigator:
                 "safe_browsing": bool(s.safe_browsing_key),
                 "discord": bool(s.webhook_url),
             }
-            problems = ". ".join(filter(None, (self._alerter.problem, self._blocklists.problem)))
+            found = (self._key_problem, self._alerter.problem, self._blocklists.problem)
+            problems = ". ".join(filter(None, found))
             self._case.report(s.mode, problems, services)
             self._reported = now
 

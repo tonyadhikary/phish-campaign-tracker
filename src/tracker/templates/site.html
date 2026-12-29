@@ -20,6 +20,7 @@
   <dt>Addresses</dt><dd>{% for a in dns.data.addresses %}<code>{{ a }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</dd>
   {% for n in dns.data.networks %}<dt>Network</dt><dd>{{ n.owner or 'Unknown owner' }} (AS{{ n.asn }}, {{ n.prefix }}, {{ n.country }})</dd>{% endfor %}
   {% if dns.data.cname %}<dt>Points to</dt><dd><code>{{ dns.data.cname | bare }}</code></dd>{% endif %}
+  {% if not dns.data.networks %}<dt>Network</dt><dd>owner not available</dd>{% endif %}
   <dt>Nameservers</dt><dd>{% for n in dns.data.nameservers %}<code>{{ n | bare }}</code>{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}</dd>
 </dl>
 {% endif %}
@@ -47,7 +48,8 @@
 {% endif %}
 {{ missing(scan) }}
 <h2>Google Safe Browsing</h2>
-{% if not blocklist %}<p class="note">Not checked against Google Safe Browsing yet.</p>
+{% if not blocklist and not google_key %}<p class="note">Unavailable. No Google Safe Browsing key is set.</p>
+{% elif not blocklist %}<p class="note">Not checked against Google Safe Browsing yet.</p>
 {% elif blocklist.first_listed_at %}<p>This site may be unsafe. It was first seen listed on {{ blocklist.first_listed_at | when }}. <a href="https://developers.google.com/safe-browsing/v4/advisory" rel="noreferrer noopener" target="_blank">Advisory provided by Google</a></p>
 {% else %}<p>Not listed when last checked, {{ blocklist.last_checked_at | when }}.</p>{% endif %}
 <p class="note">Google works to provide accurate and up-to-date information about unsafe web resources, but cannot guarantee that it is complete and error-free. Some risky sites may not be listed, and some safe sites may be listed in error.</p>
